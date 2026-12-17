@@ -14,13 +14,13 @@ const stale = { type: 'quarantine_stale_children' };
 const manual = (hint) => ({ type: 'manual', hint });
 
 let candidates = [
-  c('uv cache', 'C:\\Users\\dev\\AppData\\Local\\uv\\cache', 43.2 * GB, false, 'safe', 'Prune drops only entries no environment uses', command),
+  c('uv cache', 'C:\\Users\\dev\\AppData\\Local\\uv\\cache', 43.2 * GB, false, 'safe', 'Prune drops unused entries; files hard-linked into environments free nothing', command),
   c('Docker data disk', 'C:\\Users\\dev\\AppData\\Local\\Docker\\wsl\\disk', 36.5 * GB, false, 'review', 'Virtual disk never shrinks on its own', manual('Run "docker system prune", then compact the disk from Docker Desktop.')),
   c('Android emulator images', 'C:\\Users\\dev\\.android\\avd', 22.7 * GB, true, 'review', 'Each virtual device holds several GB', manual('Delete the devices you no longer use in the Android Studio Device Manager.')),
   c('JetBrains caches', 'C:\\Users\\dev\\AppData\\Local\\JetBrains', 12.3 * GB, false, 'review', 'Includes caches of IDE versions that may be uninstalled', manual('Remove the folders of IDE versions that are no longer installed.')),
   c('Gradle caches', 'C:\\Users\\dev\\.gradle\\caches', 5.0 * GB, true, 'review', 'Regenerable, but the next builds re-download everything', stale),
   c('npm cache', 'C:\\Users\\dev\\AppData\\Local\\npm-cache', 4.8 * GB, true, 'review', 'Full wipe; agents may be installing right now', command),
-  c('pnpm store', 'C:\\Users\\dev\\AppData\\Local\\pnpm\\store', 4.7 * GB, false, 'safe', 'Prune drops only packages no project links to', command),
+  c('pnpm store', 'C:\\Users\\dev\\AppData\\Local\\pnpm\\store', 4.7 * GB, false, 'safe', 'Prune drops unlinked packages; files hard-linked into projects free nothing', command),
   c('Worktree infra-deploy (infra)', 'C:\\Users\\dev\\Documents\\Github\\infra-deploy', 2.8 * GB, true, 'review', 'Ignored files that cannot be regenerated: deploy/tls/', worktree),
   c('node_modules (web-app)', 'C:\\Users\\dev\\Documents\\Github\\web-app\\node_modules', 1.9 * GB, true, 'review', 'Repository inactive for 41 days; the next install recreates it', stale),
   c('Cargo registry', 'C:\\Users\\dev\\.cargo\\registry', 1.2 * GB, true, 'review', 'Regenerable, re-downloaded on next build', stale),

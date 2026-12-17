@@ -64,7 +64,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
             env("UV_CACHE_DIR").unwrap_or_else(|| local.join("uv/cache")),
             false,
             Verdict::Safe,
-            "Prune drops only entries no environment uses",
+            "Prune drops unused entries; files hard-linked into environments free nothing",
             run("uv", &["cache", "prune"]),
         ),
         rule(
@@ -82,7 +82,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
             local.join("pnpm/store"),
             false,
             Verdict::Safe,
-            "Prune drops only packages no project links to",
+            "Prune drops unlinked packages; files hard-linked into projects free nothing",
             run("pnpm", &["store", "prune"]),
         ),
         rule(

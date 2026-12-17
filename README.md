@@ -6,7 +6,7 @@ It comes as a command-line program (`sweep.exe`) and a desktop app that sits in 
 
 ```text
 PS C:\Users\dev> sweep scan
-≤  43.2 GB  safe    uv cache  —  Prune drops only entries no environment uses
+≤  43.2 GB  safe    uv cache  —  Prune drops unused entries; files hard-linked into environments free nothing
                     C:\Users\dev\AppData\Local\uv\cache
 ≤  36.5 GB  review  Docker data disk  —  Virtual disk never shrinks on its own: prune, then compact
                     C:\Users\dev\AppData\Local\Docker\wsl\disk
@@ -22,7 +22,7 @@ PS C:\Users\dev> sweep scan
 safe 44.6 GB · review 61.8 GB · keep 3.1 GB · scanned 2026-12-08 16:02Z in 38.4 s
 ```
 
-`≤` marks an upper bound: a prune only drops entries nothing references, so the amount actually freed is measured afterwards and is often lower.
+`≤` marks an upper bound: a prune only drops entries nothing references, so the amount actually freed is measured afterwards and is often lower. For uv and pnpm it can be far lower: both hard-link cache files into your environments and projects, and a file that is still linked elsewhere frees no space when its cache entry goes.
 
 ## How verdicts work
 
