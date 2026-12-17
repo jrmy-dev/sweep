@@ -70,9 +70,17 @@ fn launchers(program: &str) -> &[&str] {
     }
 }
 
+/// Docker's helpers (`docker-agent`, `wsl -d docker-desktop`) run for as long as Docker does:
+/// only its command-line clients count, by their exact name.
+const DOCKER_CLIENTS: [&str; 3] = ["docker", "docker-compose", "docker-buildx"];
+
 /// npm and pnpm run as `node ...\npm-cli.js`, pip often as `python -m pip`: the executable name
 /// alone misses them, so the first arguments are checked too.
 fn matches_tool(name: &OsStr, cmd: &[OsString], program: &str) -> bool {
+    if program == "docker" {
+        let stem = Path::new(name).file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+        return DOCKER_CLIENTS.contains(&stem.as_str());
+    }
     let names = launchers(program);
     let names = if names.is_empty() { std::slice::from_ref(&program) } else { names };
     let is_tool = |text: &OsStr| {
@@ -82,16 +90,18 @@ fn matches_tool(name: &OsStr, cmd: &[OsString], program: &str) -> bool {
     is_tool(name) || cmd.iter().take(4).any(|arg| is_tool(arg))
 }
 
-/// Runs the cleaner to completion or kills it at `timeout`. `cwd` must be a directory sweep owns.
-pub(crate) fn run(program: &Path, args: &[String], cwd: &Path, timeout: Duration) -> Result<(), String> {
-    // A file rather than a pipe: nobody drains a pipe while we poll, and a full one blocks the child.
-    let log = cwd.join("cleaner-stderr.log");
+/// Runs the cleaner to completion or kills it at `timeout`, and returns the last line it printed,
+/// usually its own account of what it removed. `cwd` must be a directory sweep owns.
+pub(crate) fn run(program: &Path, args: &[String], cwd: &Path, timeout: Duration) -> Result<String, String> {
+    // Files rather than pipes: nobody drains a pipe while we poll, and a full one blocks the child.
+    let (said, log) = (cwd.join("cleaner-stdout.log"), cwd.join("cleaner-stderr.log"));
+    let stdout = File::create(&said).map_err(|e| e.to_string())?;
     let stderr = File::create(&log).map_err(|e| e.to_string())?;
     let mut child = sweep_core::process::command(program)
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(stdout)
         .stderr(stderr)
         .spawn()
         .map_err(|e| e.to_string())?;
@@ -108,7 +118,8 @@ pub(crate) fn run(program: &Path, args: &[String], cwd: &Path, timeout: Duration
         }
     };
     if status.success() {
-        return Ok(());
+        let said = String::from_utf8_lossy(&std::fs::read(&said).unwrap_or_default()).into_owned();
+        return Ok(said.lines().rev().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default().chars().take(200).collect());
     }
     let stderr = String::from_utf8_lossy(&std::fs::read(&log).unwrap_or_default()).trim().chars().take(500).collect::<String>();
     Err(if stderr.is_empty() { status.to_string() } else { stderr })
@@ -155,6 +166,11 @@ mod tests {
         assert!(matches_tool(OsStr::new("pip3.exe"), &[], "pip"));
         assert!(!matches_tool(OsStr::new("npx.cmd"), &[], "pnpm"));
         assert!(!matches_tool(OsStr::new("uvx.exe"), &[], "docker"));
+        assert!(matches_tool(OsStr::new("docker.exe"), &cmd(&["docker", "build", "."]), "docker"));
+        assert!(matches_tool(OsStr::new("docker-compose.exe"), &[], "docker"));
+        // Both run for as long as Docker Desktop does, and would block its cleaners for good.
+        assert!(!matches_tool(OsStr::new("docker-agent.exe"), &cmd(&["docker-agent", "serve"]), "docker"));
+        assert!(!matches_tool(OsStr::new("wsl.exe"), &cmd(&["wsl.exe", "-d", "docker-desktop"]), "docker"));
         assert!(!matches_tool(OsStr::new("node.exe"), &cmd(&["node", "server.js"]), "npm"));
     }
 
@@ -165,7 +181,7 @@ mod tests {
         let (bin, cwd) = (root.join("bin"), root.join("cwd"));
         fs::create_dir_all(&bin).unwrap();
         fs::create_dir_all(&cwd).unwrap();
-        fs::write(bin.join("standin.cmd"), "@echo off\r\ncd > where.txt\r\nexit /b 0\r\n").unwrap();
+        fs::write(bin.join("standin.cmd"), "@echo off\r\ncd > where.txt\r\necho first\r\necho Removed 3 files\r\necho.\r\nexit /b 0\r\n").unwrap();
         fs::write(bin.join("standin.js"), "").unwrap();
         fs::write(bin.join("failing.cmd"), "@echo boom 1>&2\r\n@exit /b 3\r\n").unwrap();
         fs::write(bin.join("slow.cmd"), "@ping -n 30 127.0.0.1 > nul\r\n").unwrap();
@@ -178,7 +194,7 @@ mod tests {
         assert_eq!(resolve("missing", &path, pathext), None);
         assert_eq!(resolve(r"bin\standin", &path, pathext), None);
 
-        run(&found, &[], &cwd, TIMEOUT).unwrap();
+        assert_eq!(run(&found, &[], &cwd, TIMEOUT).unwrap(), "Removed 3 files");
         let ran_in = fs::read_to_string(cwd.join("where.txt")).unwrap();
         assert!(ran_in.trim().eq_ignore_ascii_case(&cwd.to_string_lossy()), "{ran_in}");
 

@@ -2,13 +2,14 @@
 //! closed, so no WebView stays in memory while the app idles in the tray.
 
 use std::fs;
+use std::path::Path;
 use std::time::Duration;
 
 use serde::Serialize;
 use sweep_actions::config::Config;
 use sweep_actions::{Entry, Outcome, State, Trigger, cache, journal, quarantine};
 use sweep_core::processes::Leftover;
-use sweep_core::{ScanConfig, ScanReport, disk, size};
+use sweep_core::{Action, Candidate, Kind, ScanConfig, ScanReport, disk, size};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
@@ -234,6 +235,34 @@ fn selection<'a>(candidates: &'a [sweep_core::Candidate], safe: &[String], appro
     plan
 }
 
+/// Brings a report up to date with a run, given the labels it acted on. By label rather than
+/// by path: Docker's rows share the one disk they all work in.
+fn after_clean(candidates: &mut Vec<Candidate>, acted: &[&str], measure: impl Fn(&Path) -> u64) {
+    let mut pruned = Vec::new();
+    candidates.retain_mut(|c| {
+        if !acted.contains(&c.label.as_str()) {
+            return true;
+        }
+        if !matches!(c.action, Action::RunCommand { .. }) {
+            // Quarantined items and removed worktrees are gone from their original place.
+            return false;
+        }
+        if c.kind == Kind::VirtualDisk {
+            // The size of the disk says nothing about what is left to prune inside it.
+            pruned.push((c.path.clone(), c.bytes));
+            return false;
+        }
+        c.bytes = measure(&c.path);
+        c.bytes > 0
+    });
+    // What a prune freed inside a disk is now for compacting that disk to hand back.
+    for (path, bytes) in pruned {
+        if let Some(disk) = candidates.iter_mut().find(|c| c.path == path && matches!(c.action, Action::Manual { .. })) {
+            disk.bytes += bytes;
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct CleanSummary {
     run_id: String,
@@ -276,17 +305,9 @@ async fn clean(safe: Vec<String>, approve: Vec<String>) -> CommandResult<CleanSu
         };
         // Only what was acted on changed, so those entries are re-measured instead of walking the
         // whole disk a second time.
-        let acted: Vec<&std::path::Path> =
-            entries.iter().filter(|e| e.outcome == Outcome::Done).map(|e| e.path.as_path()).collect();
+        let acted: Vec<&str> = entries.iter().filter(|e| e.outcome == Outcome::Done).map(|e| e.label.as_str()).collect();
         let mut report = report;
-        report.candidates.retain_mut(|c| {
-            let touched = acted.iter().any(|path| path.starts_with(&c.path));
-            if touched && matches!(c.action, sweep_core::Action::RunCommand { .. }) {
-                c.bytes = size::dir_size(&c.path);
-            }
-            // Quarantined children and removed worktrees are gone from their original place.
-            !touched || (matches!(c.action, sweep_core::Action::RunCommand { .. }) && c.bytes > 0)
-        });
+        after_clean(&mut report.candidates, &acted, size::dir_size);
         cache::save(&state, &report).map_err(text)?;
         Ok(summary)
     })
@@ -306,6 +327,33 @@ async fn restore(run_id: String) -> CommandResult<RestoreSummary> {
         let entries = quarantine::restore(&state()?, &run_id).map_err(text)?;
         let restored = entries.iter().filter(|e| e.outcome == Outcome::Restored).count();
         Ok(RestoreSummary { restored, skipped: entries.len() - restored })
+    })
+    .await
+}
+
+#[derive(Debug, Serialize)]
+struct PurgeSummary {
+    purged: usize,
+    freed_bytes: u64,
+}
+
+/// A run that could not be deleted, or only in part, is an error: it must not read as space freed.
+fn purge_summary(entries: &[Entry]) -> CommandResult<PurgeSummary> {
+    if let Some(error) = entries.iter().find_map(|e| match &e.outcome {
+        Outcome::Failed { error } => Some(error),
+        _ => None,
+    }) {
+        return Err(format!("The run could not be deleted: {error}"));
+    }
+    Ok(PurgeSummary { purged: entries.len(), freed_bytes: entries.iter().map(|e| e.bytes).sum() })
+}
+
+#[tauri::command]
+async fn purge_run(run_id: String) -> CommandResult<PurgeSummary> {
+    blocking(move || {
+        // Waits for a scan or a clean of this app instead of failing on the lock it holds itself.
+        let _running = SCAN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        purge_summary(&quarantine::purge_run(&state()?, &run_id, Trigger::Manual).map_err(text)?)
     })
     .await
 }
@@ -388,7 +436,7 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| open_window(app)))
         .invoke_handler(tauri::generate_handler![
             status, report, history, quarantine, leftovers, config, save_config, clean, restore,
-            autostart, set_autostart
+            purge_run, autostart, set_autostart
         ])
         .setup(|app| {
             let open = MenuItem::with_id(app, "open", "Open Sweep", true, None::<&str>)?;
@@ -429,9 +477,10 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    use sweep_actions::{Entry, Outcome, Trigger};
     use sweep_core::{Action, Candidate, Kind, Verdict};
 
-    use super::selection;
+    use super::{after_clean, history_row, purge_summary, selection};
 
     fn candidate(label: &str, verdict: Verdict) -> Candidate {
         Candidate {
@@ -461,5 +510,69 @@ mod tests {
             ["ticked review".to_owned(), "ticked review, now keep".to_owned(), "ticked review, now safe".to_owned()];
         let labels: Vec<&str> = selection(&after_rescan, &safe, &approve).iter().map(|c| c.label.as_str()).collect();
         assert_eq!(labels, ["ticked safe, still safe", "ticked review", "ticked review, now safe"]);
+    }
+
+    #[test]
+    fn a_build_artifact_is_cleaned_only_when_ticked() {
+        let artifact = Candidate { kind: Kind::BuildArtifacts, action: Action::QuarantinePath, ..candidate("node_modules (repo)", Verdict::Review) };
+        let found = [artifact];
+        assert!(selection(&found, &["node_modules (repo)".to_owned()], &[]).is_empty());
+        assert_eq!(selection(&found, &[], &["node_modules (repo)".to_owned()]).len(), 1);
+    }
+
+    #[test]
+    fn a_report_follows_what_a_run_acted_on() {
+        let cleaner = |label: &str, kind, path: &str, bytes| Candidate {
+            kind,
+            path: path.into(),
+            bytes,
+            action: Action::RunCommand { program: "tool".into(), args: Vec::new() },
+            ..candidate(label, Verdict::Review)
+        };
+        let compact = Action::Manual { hint: "compact".into() };
+        let disk = Candidate { kind: Kind::VirtualDisk, path: "disk".into(), bytes: 300, action: compact, ..candidate("Docker data disk", Verdict::Review) };
+        let moved = Candidate { path: "repo/target".into(), action: Action::QuarantinePath, ..candidate("target (repo)", Verdict::Review) };
+        let mut found = vec![
+            cleaner("Docker unused images", Kind::VirtualDisk, "disk", 600),
+            cleaner("Docker build cache", Kind::VirtualDisk, "disk", 100),
+            disk,
+            cleaner("uv cache", Kind::ToolCache, "uv", 50),
+            cleaner("npm cache", Kind::ToolCache, "npm", 40),
+            moved,
+        ];
+        let left = |path: &std::path::Path| if path.ends_with("uv") { 20 } else { 0 };
+        after_clean(&mut found, &["Docker unused images", "uv cache", "npm cache", "target (repo)"], left);
+        let rows: Vec<(&str, u64)> = found.iter().map(|c| (c.label.as_str(), c.bytes)).collect();
+        // The pruned images became space to compact; the row beside them on the same disk stays.
+        assert_eq!(rows, [("Docker build cache", 100), ("Docker data disk", 900), ("uv cache", 20)]);
+    }
+
+    fn entry(action: &str, outcome: Outcome, quarantined_at: Option<&str>) -> Entry {
+        Entry {
+            at_ms: 1,
+            run_id: "1000".into(),
+            trigger: Trigger::Manual,
+            label: "node_modules (repo)".into(),
+            path: "repo/node_modules".into(),
+            action: action.into(),
+            bytes: 10,
+            outcome,
+            quarantined_at: quarantined_at.map(Into::into),
+            note: None,
+        }
+    }
+
+    #[test]
+    fn a_moved_directory_reads_as_quarantined_not_as_freed() {
+        let row = history_row(entry("quarantine", Outcome::Done, Some("quarantine/1000/0-node_modules"))).unwrap();
+        assert_eq!((row.status, row.action.as_str(), row.bytes), ("quarantined", "quarantine", 10));
+    }
+
+    #[test]
+    fn a_run_that_was_not_fully_deleted_is_an_error() {
+        let summary = purge_summary(&[entry("purge", Outcome::Purged, None)]).unwrap();
+        assert_eq!((summary.purged, summary.freed_bytes), (1, 10));
+        let failed = purge_summary(&[entry("purge", Outcome::Failed { error: "in use".into() }, None)]).unwrap_err();
+        assert!(failed.contains("in use"), "{failed}");
     }
 }

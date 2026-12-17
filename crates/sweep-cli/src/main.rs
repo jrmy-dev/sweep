@@ -67,11 +67,15 @@ enum Command {
     Config,
     /// Put back everything a run moved to quarantine.
     Undo { run_id: String },
-    /// Permanently delete quarantined items older than --days. This is what frees their space.
+    /// Permanently delete quarantined items: those older than --days, or one run with --run.
+    /// This is what frees their space.
     Purge {
         /// Defaults to `quarantine_days` from the settings.
         #[arg(long)]
         days: Option<u64>,
+        /// Delete this run now, whatever its age.
+        #[arg(long, value_name = "RUN_ID", conflicts_with = "days")]
+        run: Option<String>,
     },
 }
 
@@ -128,7 +132,7 @@ fn main() -> Result<()> {
                 entries.iter().filter(matches).map(|e| e.bytes).sum()
             };
             println!(
-                "\nrun {run_id} · quarantined {} (still on disk until purged; undo with: sweep undo {run_id}) · freed {}",
+                "\nrun {run_id} · quarantined {} (still on disk until purged; undo with: sweep undo {run_id}, free it now with: sweep purge --run {run_id}) · freed {}",
                 human(done(true)),
                 human(done(false))
             );
@@ -209,13 +213,14 @@ fn main() -> Result<()> {
             let restored = entries.iter().filter(|e| e.outcome == Outcome::Restored).count();
             println!("\nrestored {restored} item(s) · {} left in quarantine", entries.len() - restored);
         }
-        Command::Purge { days } => {
+        Command::Purge { days, run } => {
             let state = state()?;
-            let max_age = match days {
-                Some(days) => Duration::from_secs(days.saturating_mul(86_400)),
-                None => quarantine::retention(&Config::load(&state)?, false),
+            let purged = match (run, days) {
+                (Some(run_id), _) => quarantine::purge_run(&state, &run_id, Trigger::Manual)?,
+                (None, Some(days)) => quarantine::purge(&state, Duration::from_secs(days.saturating_mul(86_400)), Trigger::Manual)?,
+                (None, None) => quarantine::purge(&state, quarantine::retention(&Config::load(&state)?, false), Trigger::Manual)?,
             };
-            print_entries(&quarantine::purge(&state, max_age, Trigger::Manual)?)
+            print_entries(&purged)
         }
     }
     Ok(())
@@ -331,6 +336,17 @@ fn utc(ms: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use clap::Parser;
+
+    #[test]
+    fn purge_takes_a_run_or_an_age_but_not_both() {
+        let parse = |args: &[&str]| super::Cli::try_parse_from([&["sweep", "purge"], args].concat());
+        assert!(parse(&[]).is_ok());
+        assert!(parse(&["--days", "3"]).is_ok());
+        assert!(parse(&["--run", "1796745900318"]).is_ok());
+        assert!(parse(&["--run", "1796745900318", "--days", "3"]).is_err());
+    }
+
     #[test]
     fn formats_utc_timestamps() {
         assert_eq!(super::utc(0), "1970-01-01 00:00Z");

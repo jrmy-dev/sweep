@@ -60,6 +60,7 @@ export default {
   'candidates.result': '{done} concluídos · {skipped} ignorados · {failed} com falha',
   'candidates.freed': '{size} liberados',
   'candidates.quarantined': '{size} movidos para a quarentena',
+  'candidates.stillOnDisk': 'Itens em quarentena continuam ocupando espaço até você excluí-los em Quarentena ou até expirarem.',
 
   'history.filter': 'Filtrar por origem',
   'history.when': 'Quando',
@@ -91,7 +92,7 @@ export default {
   'status.quarantined': 'em quarentena',
   'status.pending': 'interrompido',
 
-  'quarantine.intro': 'Itens em quarentena continuam ocupando espaço até expirarem. Restaurar os devolve ao local de origem.',
+  'quarantine.intro': 'Itens em quarentena continuam ocupando espaço até expirarem ou até você excluí-los aqui. Restaurar os devolve ao local de origem.',
   'quarantine.moved': 'Movido',
   'quarantine.items': 'Itens',
   'quarantine.size': 'Tamanho',
@@ -99,6 +100,10 @@ export default {
   'quarantine.itemCount_one': '{count} item',
   'quarantine.itemCount_other': '{count} itens',
   'quarantine.restore': 'Restaurar',
+  'quarantine.delete': 'Excluir agora',
+  'quarantine.confirmDelete': 'Confirmar exclusão',
+  'quarantine.confirmHint': 'Clique de novo para excluir estes itens definitivamente. Não é possível desfazer.',
+  'quarantine.deleted': 'Exclusão definitiva: {size} liberados.',
   'quarantine.partial': 'Apenas {count} de {total} itens foram restaurados. Os demais estão no histórico.',
   'quarantine.contents': 'Conteúdo',
   'quarantine.empty': 'A quarentena está vazia.',

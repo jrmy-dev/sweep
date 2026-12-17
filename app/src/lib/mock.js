@@ -11,33 +11,39 @@ const failing = params.get('fail');
 const command = { type: 'run_command' };
 const worktree = { type: 'git_worktree_remove' };
 const stale = { type: 'quarantine_stale_children' };
+const whole = { type: 'quarantine_path' };
 const manual = (hint) => ({ type: 'manual', hint });
 
 let candidates = [
   c('uv cache', 'C:\\Users\\dev\\AppData\\Local\\uv\\cache', 43.2 * GB, false, 'safe', 'Prune drops unused entries; files hard-linked into environments free nothing', command),
-  c('Docker data disk', 'C:\\Users\\dev\\AppData\\Local\\Docker\\wsl\\disk', 36.5 * GB, false, 'review', 'Virtual disk never shrinks on its own', manual('Run "docker system prune", then compact the disk from Docker Desktop.')),
+  c('Docker unused images', 'C:\\Users\\dev\\AppData\\Local\\Docker\\wsl\\disk', 20.1 * GB, false, 'review', 'No container uses these images; locally built ones must be rebuilt, and the space returns to Windows only once the data disk is compacted', command),
+  c('Docker data disk', 'C:\\Users\\dev\\AppData\\Local\\Docker\\wsl\\disk', 16.4 * GB, false, 'review', 'Virtual disk never shrinks on its own: prune, then compact', manual('Quit Docker Desktop and run `wsl --shutdown`; then, in an administrator terminal, start `diskpart` and enter `select vdisk file="C:\\Users\\dev\\AppData\\Local\\Docker\\wsl\\disk\\docker_data.vhdx"`, `attach vdisk readonly`, `compact vdisk`, `detach vdisk`; start Docker Desktop again')),
   c('Android emulator images', 'C:\\Users\\dev\\.android\\avd', 22.7 * GB, true, 'review', 'Each virtual device holds several GB', manual('Delete the devices you no longer use in the Android Studio Device Manager.')),
   c('JetBrains caches', 'C:\\Users\\dev\\AppData\\Local\\JetBrains', 12.3 * GB, false, 'review', 'Includes caches of IDE versions that may be uninstalled', manual('Remove the folders of IDE versions that are no longer installed.')),
+  c('target (ledger-cli)', 'C:\\Users\\dev\\Documents\\Github\\ledger-cli\\target', 6.4 * GB, true, 'review', 'Ignored by git, in a repository with no commit or git activity for 30 days; the next build or install recreates it', whole),
   c('Gradle caches', 'C:\\Users\\dev\\.gradle\\caches', 5.0 * GB, true, 'review', 'Regenerable, but the next builds re-download everything', stale),
   c('npm cache', 'C:\\Users\\dev\\AppData\\Local\\npm-cache', 4.8 * GB, true, 'review', 'Full wipe; agents may be installing right now', command),
   c('pnpm store', 'C:\\Users\\dev\\AppData\\Local\\pnpm\\store', 4.7 * GB, false, 'safe', 'Prune drops unlinked packages; files hard-linked into projects free nothing', command),
   c('Worktree infra-deploy (infra)', 'C:\\Users\\dev\\Documents\\Github\\infra-deploy', 2.8 * GB, true, 'review', 'Ignored files that cannot be regenerated: deploy/tls/', worktree),
-  c('node_modules (web-app)', 'C:\\Users\\dev\\Documents\\Github\\web-app\\node_modules', 1.9 * GB, true, 'review', 'Repository inactive for 41 days; the next install recreates it', stale),
+  c('node_modules (web-app)', 'C:\\Users\\dev\\Documents\\Github\\web-app\\node_modules', 1.9 * GB, true, 'review', 'Ignored by git, in a repository with no commit or git activity for 30 days; the next build or install recreates it', whole),
   c('Cargo registry', 'C:\\Users\\dev\\.cargo\\registry', 1.2 * GB, true, 'review', 'Regenerable, re-downloaded on next build', stale),
   c('Worktree agent-a623e0 (api)', 'C:\\Users\\dev\\Documents\\Github\\api\\.claude\\worktrees\\agent-a623e0e766a3265eb', 909 * MB, true, 'keep', 'A live Claude Code session is running in the repository', worktree),
   c('Temp files', 'C:\\Users\\dev\\AppData\\Local\\Temp', 779 * MB, false, 'review', 'Not modified for 7 days, but installers and agent scratch folders live here', stale),
+  c('.venv (notebooks/etl)', 'C:\\Users\\dev\\Documents\\Github\\notebooks\\etl\\.venv', 612 * MB, true, 'review', 'Ignored by git, in a repository with no commit or git activity for 30 days; the next build or install recreates it', whole),
   c('Worktree agent-a89796 (api)', 'C:\\Users\\dev\\Documents\\Github\\api\\.claude\\worktrees\\agent-a897961bf7a5a72f6', 450 * MB, true, 'keep', '1 uncommitted or untracked file', worktree),
   c('Worktree agent-77c1d0 (docs-site)', 'C:\\Users\\dev\\Documents\\Github\\docs-site\\.claude\\worktrees\\agent-77c1d0', 148 * MB, true, 'safe', 'Agent worktree: clean, commits preserved elsewhere, idle 9 days', worktree),
 ];
 
 function c(label, path, bytes, exact, verdict, reason, action) {
-  return { kind: 'cache', label, path, bytes: Math.round(bytes), exact, verdict, reason, action };
+  return { kind: action === whole ? 'build_artifacts' : 'cache', label, path, bytes: Math.round(bytes), exact, verdict, reason, action };
 }
 
 const history = [
   e(now - 0.4 * HOUR, 'r1042', 'daemon', 'uv cache', 'run_tool_cleaner', 11.8 * GB, 'done', '', 'C:\\Users\\dev\\AppData\\Local\\uv\\cache'),
   e(now - 0.4 * HOUR, 'r1042', 'daemon', 'pnpm store', 'run_tool_cleaner', 0, 'skipped', 'pnpm is running', 'C:\\Users\\dev\\AppData\\Local\\pnpm\\store'),
   e(now - 0.4 * HOUR, 'r1042', 'daemon', 'Worktree agent-5be2 (docs-site)', 'git_worktree_remove', 412 * MB, 'done', '', 'C:\\Users\\dev\\Documents\\Github\\docs-site\\.claude\\worktrees\\agent-5be2', 'branch agent-5be2 at 4f2a91c'),
+  e(now - 2 * HOUR, 'r1041', 'manual', 'target (api)', 'quarantine', 2.9 * GB, 'quarantined', '', 'C:\\Users\\dev\\Documents\\Github\\api\\target'),
+  e(now - 2 * HOUR, 'r1041', 'manual', 'node_modules (docs-site)', 'quarantine', 412 * MB, 'quarantined', '', 'C:\\Users\\dev\\Documents\\Github\\docs-site\\node_modules'),
   e(now - 6 * HOUR, 'r1038', 'manual', 'Temp files', 'quarantine', 779 * MB, 'quarantined', '', 'C:\\Users\\dev\\AppData\\Local\\Temp'),
   e(now - 26 * HOUR, 'r1031', 'daemon', 'Worktree agent-91aa (api)', 'git_worktree_remove', 0, 'skipped', 'no longer safe: a live session is running', 'C:\\Users\\dev\\Documents\\Github\\api\\.claude\\worktrees\\agent-91aa'),
   e(now - 30 * HOUR, 'r1029', 'daemon', 'Temp files', 'purge', 2.1 * GB, 'purged', '', 'C:\\Users\\dev\\AppData\\Local\\Temp'),
@@ -50,6 +56,7 @@ function e(at_ms, run_id, trigger, label, action, bytes, status, detail, path, n
 }
 
 let quarantine = [
+  { run_id: 'r1041', created_ms: now - 2 * HOUR, bytes: Math.round(3.3 * GB), items: 2, expires_ms: now + 7 * 24 * HOUR - 2 * HOUR, labels: ['node_modules (docs-site)', 'target (api)'] },
   { run_id: 'r1038', created_ms: now - 6 * HOUR, bytes: Math.round(779 * MB), items: 212, expires_ms: now + 7 * 24 * HOUR - 6 * HOUR, labels: ['Temp files'] },
   { run_id: 'r1009', created_ms: now - 75 * HOUR, bytes: Math.round(929 * MB), items: 14, expires_ms: now + 7 * 24 * HOUR - 75 * HOUR, labels: ['Claude Code session history', 'Gradle caches'] },
 ];
@@ -79,7 +86,7 @@ function clean({ safe, approve }) {
   const runs = (c) => c.action.type !== 'manual' && (c.verdict === 'safe' ? [...safe, ...approve] : c.verdict === 'review' ? approve : []).includes(c.label);
   const done = candidates.filter(runs);
   candidates = candidates.filter((c) => !runs(c));
-  const bytes = (quarantined) => done.filter((c) => (c.action.type === 'quarantine_stale_children') === quarantined).reduce((n, c) => n + c.bytes, 0);
+  const bytes = (quarantined) => done.filter((c) => (c.action === stale || c.action === whole) === quarantined).reduce((n, c) => n + c.bytes, 0);
   return { run_id: 'r1043', done: done.length, skipped: 0, failed: 0, quarantined_bytes: bytes(true), freed_bytes: bytes(false) };
 }
 
@@ -101,6 +108,12 @@ export async function mock(name, args) {
       const run = quarantine.find((r) => r.run_id === args.runId);
       quarantine = quarantine.filter((r) => r !== run);
       return { restored: run?.items ?? 0, skipped: 0 };
+    }
+    case 'purge_run': {
+      const run = quarantine.find((r) => r.run_id === args.runId);
+      if (!run) throw `no quarantine run ${args.runId}`;
+      quarantine = quarantine.filter((r) => r !== run);
+      return { purged: 1, freed_bytes: run.bytes };
     }
     case 'leftovers':
       return leftovers;

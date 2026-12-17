@@ -24,7 +24,7 @@
   const selected = $derived(all.filter((c) => selectable(c) && checked(c)));
   const total = $derived(selected.reduce((n, c) => n + c.bytes, 0));
   const bounded = $derived(selected.some((c) => !c.exact));
-  const quarantines = $derived(selected.some((c) => c.action.type === 'quarantine_stale_children'));
+  const quarantines = $derived(selected.some((c) => ['quarantine_stale_children', 'quarantine_path'].includes(c.action.type)));
   const summary = $derived(
     [
       t('candidates.selected', { count: selected.length }),
@@ -135,7 +135,11 @@ ${c.path}`}>{c.label}</span>
   {/each}
 
   <footer>
-    <span class="summary muted" title={summary}>{summary}</span>
+    <div class="summary muted">
+      <span title={summary}>{summary}</span>
+      <!-- A move to quarantine frees nothing by itself, which the size next to the button could suggest. -->
+      {#if quarantines}<span class="on-disk" title={t('candidates.stillOnDisk')}>{t('candidates.stillOnDisk')}</span>{/if}
+    </div>
     <button class="btn primary" disabled={busy !== null || !selected.length} onclick={clean}>{busy === 'clean' ? t('candidates.cleaning') : t('candidates.clean')}</button>
   </footer>
 {/if}
@@ -236,10 +240,17 @@ ${c.path}`}>{c.label}</span>
     border-top: 1px solid var(--border-1);
   }
   .summary {
+    display: grid;
     min-width: 0;
+  }
+  .summary span {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .on-disk {
+    font-size: 12px;
+    line-height: 16px;
   }
   /* A narrow window cannot hold both prose columns; the path stays in each row's tooltip. */
   @media (max-width: 960px) {

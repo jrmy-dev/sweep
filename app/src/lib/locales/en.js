@@ -60,6 +60,7 @@ export default {
   'candidates.result': '{done} done · {skipped} skipped · {failed} failed',
   'candidates.freed': '{size} freed',
   'candidates.quarantined': '{size} moved to quarantine',
+  'candidates.stillOnDisk': 'Quarantined items still use disk space until you delete them in Quarantine or they expire.',
 
   'history.filter': 'Filter by trigger',
   'history.when': 'When',
@@ -91,7 +92,7 @@ export default {
   'status.quarantined': 'in quarantine',
   'status.pending': 'interrupted',
 
-  'quarantine.intro': 'Quarantined items still use disk space until they expire. Restoring puts them back where they were.',
+  'quarantine.intro': 'Quarantined items still use disk space until they expire or you delete them here. Restoring puts them back where they were.',
   'quarantine.moved': 'Moved',
   'quarantine.items': 'Items',
   'quarantine.size': 'Size',
@@ -99,6 +100,10 @@ export default {
   'quarantine.itemCount_one': '{count} item',
   'quarantine.itemCount_other': '{count} items',
   'quarantine.restore': 'Restore',
+  'quarantine.delete': 'Delete now',
+  'quarantine.confirmDelete': 'Confirm deletion',
+  'quarantine.confirmHint': 'Click again to delete these items for good. This cannot be undone.',
+  'quarantine.deleted': 'Deleted for good: {size} freed.',
   'quarantine.partial': 'Only {count} of {total} items were restored. The others are in History.',
   'quarantine.contents': 'Contents',
   'quarantine.empty': 'Quarantine is empty.',

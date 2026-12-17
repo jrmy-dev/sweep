@@ -60,6 +60,7 @@ export default {
   'candidates.result': '完了 {done} · スキップ {skipped} · 失敗 {failed}',
   'candidates.freed': '{size} を解放',
   'candidates.quarantined': '{size} を隔離に移動',
+  'candidates.stillOnDisk': '隔離した項目は、「隔離」で削除するか期限が切れるまでディスク容量を使用します。',
 
   'history.filter': 'トリガーで絞り込む',
   'history.when': '日時',
@@ -91,7 +92,7 @@ export default {
   'status.quarantined': '隔離中',
   'status.pending': '中断',
 
-  'quarantine.intro': '隔離した項目は、期限が切れるまでディスク容量を使用します。復元すると元の場所に戻ります。',
+  'quarantine.intro': '隔離した項目は、期限が切れるか、ここで削除するまでディスク容量を使用します。復元すると元の場所に戻ります。',
   'quarantine.moved': '移動',
   'quarantine.items': '項目',
   'quarantine.size': 'サイズ',
@@ -99,6 +100,10 @@ export default {
   'quarantine.itemCount_one': '{count} 項目',
   'quarantine.itemCount_other': '{count} 項目',
   'quarantine.restore': '復元',
+  'quarantine.delete': '今すぐ削除',
+  'quarantine.confirmDelete': '削除を確定',
+  'quarantine.confirmHint': 'もう一度クリックすると、これらの項目を完全に削除します。元に戻すことはできません。',
+  'quarantine.deleted': '完全に削除しました。{size} を解放しました。',
   'quarantine.partial': '{total} 項目のうち {count} 項目だけを復元しました。残りは履歴で確認できます。',
   'quarantine.contents': '内容',
   'quarantine.empty': '隔離は空です。',

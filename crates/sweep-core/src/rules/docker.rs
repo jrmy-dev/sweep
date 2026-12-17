@@ -1,0 +1,253 @@
+//! Docker Desktop: what its own prune commands would drop, and the virtual disk it all lives in.
+
+use std::fs;
+use std::io::Read;
+use std::path::Path;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+
+use crate::candidate::{Action, Candidate, Kind, Verdict};
+use crate::size::dir_size;
+use crate::ScanConfig;
+
+/// `docker system df` sizes every image, which takes a while; with the engine stopped it fails at once.
+const DF_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Docker Desktop's own engine, whatever `DOCKER_HOST` or `docker context use` currently point
+/// to: a remote engine has nothing to do with the disk measured here, and must never be pruned
+/// in its place. The flag overrides both.
+const ENGINE: [&str; 2] = ["--context", "desktop-linux"];
+
+/// What Docker says its prune commands would free inside the data disk, in bytes.
+#[derive(Debug, Default, PartialEq)]
+struct Reclaimable {
+    images: u64,
+    build_cache: u64,
+}
+
+pub fn scan(config: &ScanConfig) -> Vec<Candidate> {
+    let disk = config.local_app_data.join("Docker").join("wsl").join("disk");
+    // Docker is only asked when its data disk is there: without one there is nothing to hand back.
+    if !disk.is_dir() {
+        return Vec::new();
+    }
+    candidates(&disk, df().as_deref().and_then(parse_df))
+}
+
+/// `reclaimable` is `None` when Docker could not be asked: only the disk itself is reported then.
+fn candidates(disk: &Path, reclaimable: Option<Reclaimable>) -> Vec<Candidate> {
+    let Reclaimable { images, build_cache } = reclaimable.unwrap_or_default();
+    let prune = |label: &str, bytes: u64, reason: &str, args: &[&str]| Candidate {
+        kind: Kind::VirtualDisk,
+        label: label.into(),
+        // The disk rather than a made-up path: its size is what a prune is measured against,
+        // and it does not shrink.
+        path: disk.to_path_buf(),
+        bytes,
+        exact: false,
+        verdict: Verdict::Review,
+        reason: reason.into(),
+        action: Action::RunCommand { program: "docker".into(), args: ENGINE.iter().chain(args).map(|arg| (*arg).into()).collect() },
+    };
+    let file = fs::read_dir(disk)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("vhdx")))
+        .unwrap_or_else(|| disk.join("docker_data.vhdx"));
+    vec![
+        // Never `docker system prune`: that also drops stopped containers and what they hold.
+        // Neither command below touches a container or a volume.
+        prune(
+            "Docker unused images",
+            images,
+            "No container uses these images; locally built ones must be rebuilt, and the space returns to Windows only once the data disk is compacted",
+            &["image", "prune", "--all", "--force"],
+        ),
+        prune(
+            "Docker build cache",
+            build_cache,
+            "Build cache no build is using; the next builds start slower, and the space returns to Windows only once the data disk is compacted",
+            &["builder", "prune", "--force"],
+        ),
+        Candidate {
+            kind: Kind::VirtualDisk,
+            label: "Docker data disk".into(),
+            path: disk.to_path_buf(),
+            // The rest of the file, so that the three rows add up to its size and no more.
+            bytes: dir_size(disk).saturating_sub(images.saturating_add(build_cache)),
+            exact: false,
+            verdict: Verdict::Review,
+            reason: "Virtual disk never shrinks on its own: prune, then compact".into(),
+            // Compacting needs an administrator, and sweep never asks for elevation.
+            action: Action::Manual {
+                hint: format!(
+                    "Quit Docker Desktop and run `wsl --shutdown`; then, in an administrator terminal, start `diskpart` and enter `select vdisk file=\"{}\"`, `attach vdisk readonly`, `compact vdisk`, `detach vdisk`; start Docker Desktop again",
+                    file.display()
+                ),
+            },
+        },
+    ]
+}
+
+/// The answer of `docker system df`, or `None` when Docker is missing, stopped or too slow.
+/// The command only reads, and a stopped engine stays stopped.
+fn df() -> Option<String> {
+    let mut child = crate::process::command("docker")
+        .args(ENGINE)
+        .args(["system", "df", "--format", "{{json .}}"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    // Read from another thread: a child that is only polled blocks once its pipe is full.
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        stdout.read_to_string(&mut text).ok().map(|_| text)
+    });
+    let deadline = Instant::now() + DF_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return reader.join().ok().flatten().filter(|_| status.success()),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct DfLine {
+    r#type: String,
+    reclaimable: String,
+}
+
+/// One JSON object per line and per kind of data. Anything unexpected yields `None`: a figure
+/// that cannot be read is not a zero.
+fn parse_df(text: &str) -> Option<Reclaimable> {
+    let (mut images, mut build_cache) = (None, None);
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let line: DfLine = serde_json::from_str(line).ok()?;
+        match line.r#type.as_str() {
+            "Images" => images = Some(parse_size(&line.reclaimable)?),
+            "Build Cache" => build_cache = Some(parse_size(&line.reclaimable)?),
+            _ => {}
+        }
+    }
+    Some(Reclaimable { images: images?, build_cache: build_cache? })
+}
+
+/// Docker prints sizes in decimal units, rounded to four digits, as in `22.88GB (68%)`.
+fn parse_size(text: &str) -> Option<u64> {
+    let size = text.split_whitespace().next()?;
+    let (number, unit) = size.split_at(size.find(|c: char| c.is_ascii_alphabetic())?);
+    let scale = match unit {
+        "B" => 1.0,
+        "kB" | "KB" => 1e3,
+        "MB" => 1e6,
+        "GB" => 1e9,
+        "TB" => 1e12,
+        _ => return None,
+    };
+    let number: f64 = number.parse().ok()?;
+    (number.is_finite() && number >= 0.0).then_some((number * scale) as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    const DF: &str = r#"{"Active":"24","Reclaimable":"22.88GB (68%)","Size":"33.17GB","TotalCount":"47","Type":"Images"}
+{"Active":"5","Reclaimable":"212.5MB (99%)","Size":"212.8MB","TotalCount":"27","Type":"Containers"}
+{"Active":"12","Reclaimable":"1.727GB (70%)","Size":"2.463GB","TotalCount":"28","Type":"Local Volumes"}
+{"Active":"0","Reclaimable":"250.7MB","Size":"3.811GB","TotalCount":"135","Type":"Build Cache"}
+"#;
+
+    /// A data disk of 1000 bytes in a directory of its own, removed when the test ends.
+    struct Disk(PathBuf);
+
+    impl Disk {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("sweep-docker-{}-{name}", std::process::id()));
+            // `create_dir` fails on an existing directory, so cleanup can never hit foreign data.
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("docker_data.vhdx"), [0u8; 1000]).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Disk {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn reads_what_docker_reports_as_reclaimable() {
+        assert_eq!(parse_df(DF), Some(Reclaimable { images: 22_880_000_000, build_cache: 250_700_000 }));
+        assert_eq!(parse_size("0B (0%)"), Some(0));
+        assert_eq!(parse_size("1.5kB"), Some(1500));
+        assert_eq!(parse_size("2TB"), Some(2_000_000_000_000));
+    }
+
+    #[test]
+    fn an_answer_that_cannot_be_read_is_not_a_zero() {
+        for size in ["", "GB", "12", "1.5GiB", "-1GB", "NaNGB", "many GB"] {
+            assert_eq!(parse_size(size), None, "{size}");
+        }
+        assert_eq!(parse_df(""), None);
+        assert_eq!(parse_df("error during connect: the engine is not running"), None);
+        assert_eq!(parse_df(&DF.replace("22.88GB", "lots")), None);
+        // A kind of data that is missing was not measured.
+        assert_eq!(parse_df(DF.lines().next().unwrap()), None);
+        assert_eq!(parse_df(&DF.replace("Images", "Pictures")), None);
+    }
+
+    #[test]
+    fn the_three_rows_add_up_to_the_disk_and_none_is_safe() {
+        let disk = Disk::new("rows");
+        let found = candidates(&disk.0, Some(Reclaimable { images: 600, build_cache: 100 }));
+        let row = |label: &str| found.iter().find(|c| c.label == label).unwrap();
+        assert_eq!((row("Docker unused images").bytes, row("Docker build cache").bytes, row("Docker data disk").bytes), (600, 100, 300));
+        assert!(found.iter().all(|c| c.verdict == Verdict::Review && !c.exact && c.path == disk.0));
+        let args = |label: &str| match &row(label).action {
+            Action::RunCommand { program, args } if program == "docker" => args.join(" "),
+            other => panic!("{other:?}"),
+        };
+        // Always Docker Desktop's engine, never the one the user's shell happens to point to.
+        assert_eq!(args("Docker unused images"), "--context desktop-linux image prune --all --force");
+        assert_eq!(args("Docker build cache"), "--context desktop-linux builder prune --force");
+        // Compacting needs an administrator: it is described, with the real file, never run.
+        let Action::Manual { hint } = &row("Docker data disk").action else { panic!() };
+        assert!(hint.contains(&format!("select vdisk file=\"{}\"", disk.0.join("docker_data.vhdx").display())), "{hint}");
+    }
+
+    #[test]
+    fn a_docker_that_cannot_be_asked_leaves_only_the_disk() {
+        let disk = Disk::new("silent");
+        let found = candidates(&disk.0, None);
+        let sizes: Vec<(&str, u64)> = found.iter().map(|c| (c.label.as_str(), c.bytes)).collect();
+        // The scan drops the empty rows; nothing here can be approved.
+        assert_eq!(sizes, [("Docker unused images", 0), ("Docker build cache", 0), ("Docker data disk", 1000)]);
+        // More reported than the file holds: the rest is zero, not a wrapped number.
+        assert_eq!(candidates(&disk.0, Some(Reclaimable { images: u64::MAX, build_cache: 5 }))[2].bytes, 0);
+    }
+
+    #[test]
+    fn no_data_disk_means_docker_is_never_started_or_asked() {
+        let root = std::env::temp_dir().join(format!("sweep-docker-{}-absent", std::process::id()));
+        let config = ScanConfig { local_app_data: root, ..ScanConfig::from_env().unwrap() };
+        assert!(scan(&config).is_empty());
+    }
+}

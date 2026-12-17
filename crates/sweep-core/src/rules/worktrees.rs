@@ -5,8 +5,8 @@ use std::time::{Duration, SystemTime};
 use rayon::prelude::*;
 
 use crate::candidate::{Action, Candidate, Kind, Verdict};
-use crate::sessions::{ProcessSnapshot, live_session_cwds};
-use crate::rules::git::{comparable_session_cwds, git, is_inside, normalize, repositories};
+use crate::sessions::Liveness;
+use crate::rules::git::{git, normalize, repositories};
 use crate::size::{dir_size, is_older, is_tree_older};
 use crate::ScanConfig;
 
@@ -31,16 +31,13 @@ const REGENERABLE_DIRS: [&str; 13] = [
 const IN_PROGRESS_MARKERS: [&str; 6] =
     ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"];
 
-pub fn scan(config: &ScanConfig) -> Vec<Candidate> {
-    let repos = repositories(config);
-
-    // Captured once, before any git child process of ours can show up in it.
-    let liveness = Liveness::capture(&config.home);
-
-    repos
+/// `liveness` must have been captured before any rule started a git child process, which
+/// would otherwise show up in it as a process working in the repository.
+pub fn scan(config: &ScanConfig, liveness: &Liveness) -> Vec<Candidate> {
+    repositories(config)
         .par_iter()
         .flat_map(|repo| linked_worktrees(repo).into_par_iter().map(move |wt| (repo, wt)))
-        .map(|(repo, wt)| assess(repo, wt, &liveness, config.worktree_min_age))
+        .map(|(repo, wt)| assess(repo, wt, liveness, config.worktree_min_age))
         .collect()
 }
 
@@ -55,27 +52,6 @@ pub fn recheck(repo: &Path, worktree: &Path, config: &ScanConfig) -> (Verdict, S
         // Reported as `keep` here so that no approval given at scan time can cover it.
         (_, reason, Some(_)) => (Verdict::Keep, reason),
         (verdict, reason, None) => (verdict, reason),
-    }
-}
-
-/// Who is currently using which directory. `None` means the signal could not
-/// be collected, which must never be read as "nobody".
-struct Liveness {
-    session_cwds: Option<Vec<String>>,
-    process_cwds: Option<Vec<String>>,
-}
-
-impl Liveness {
-    fn capture(home: &Path) -> Self {
-        let normalize_all = |paths: Vec<PathBuf>| paths.iter().map(|p| normalize(p)).collect::<Vec<_>>();
-        let Some(processes) = ProcessSnapshot::capture() else {
-            return Self { session_cwds: None, process_cwds: None };
-        };
-        Self {
-            session_cwds: live_session_cwds(home, &processes).map(|cwds| comparable_session_cwds(&cwds)),
-            // Our own cwd is always readable, so an empty list means the probe is broken.
-            process_cwds: Some(normalize_all(processes.cwds())).filter(|cwds| !cwds.is_empty()),
-        }
     }
 }
 
@@ -172,16 +148,8 @@ fn gates(
     if wt.locked {
         return (Verdict::Keep, "Locked by git, likely in use by a session".into());
     }
-    let path = normalize(&wt.path);
-    if let Some(cwds) = &liveness.session_cwds
-        && let Some(cwd) = cwds.iter().find(|cwd| is_inside(cwd, &path) || is_inside(&path, cwd))
-    {
-        return (Verdict::Keep, format!("A live Claude Code session is running in {cwd}"));
-    }
-    if let Some(cwds) = &liveness.process_cwds
-        && cwds.iter().any(|cwd| is_inside(cwd, &path))
-    {
-        return (Verdict::Keep, "A running process has its working directory inside".into());
+    if let Some(reason) = liveness.user_of(&normalize(&wt.path)) {
+        return (Verdict::Keep, reason);
     }
 
     // Any failure to read git state means we cannot prove the worktree is disposable.
@@ -209,11 +177,8 @@ fn gates(
         let more = if precious.len() > 3 { format!(" and {} more", precious.len() - 3) } else { String::new() };
         return (Verdict::Review, format!("Ignored files that cannot be regenerated: {shown}{more}"));
     }
-    if liveness.session_cwds.is_none() {
-        return (Verdict::Review, "Could not read the Claude Code session registry".into());
-    }
-    if liveness.process_cwds.is_none() {
-        return (Verdict::Review, "Could not read process working directories".into());
+    if let Some(reason) = liveness.unreadable() {
+        return (Verdict::Review, reason.into());
     }
     // A worktree outside an agent-managed directory was most likely created by the user on purpose.
     if !is_agent_managed(&wt.path) {
@@ -517,7 +482,7 @@ mod tests {
             worktree_min_age: RECENT,
             ..ScanConfig::from_env().unwrap()
         };
-        let found = scan(&config);
+        let found = scan(&config, &Liveness::capture(&config.home));
         assert_eq!(found.len(), 1);
         assert_eq!(normalize(&found[0].path), normalize(&wt.path));
         assert_eq!(found[0].verdict, Verdict::Review);

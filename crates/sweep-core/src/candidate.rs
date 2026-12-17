@@ -21,6 +21,7 @@ pub enum Kind {
     Worktree,
     AgentData,
     VirtualDisk,
+    BuildArtifacts,
 }
 
 /// How a candidate would be reclaimed. Tool caches go through the tool's own
@@ -32,6 +33,8 @@ pub enum Action {
     GitWorktreeRemove { repo: PathBuf },
     /// Move top-level entries older than `min_age_secs` into the quarantine.
     QuarantineStaleChildren { min_age_secs: u64 },
+    /// Move the candidate's own path into the quarantine as a single item.
+    QuarantinePath,
     Manual { hint: String },
 }
 

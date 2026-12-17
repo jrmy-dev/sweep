@@ -32,7 +32,6 @@ pub fn expiry_ms(created_ms: u64, config: &Config, under_pressure: bool) -> u64 
 /// Moves the top-level entries of the candidate older than `min_age` into this run's quarantine folder.
 /// A rename keeps the data on disk: space is only freed when the quarantine is purged.
 pub(crate) fn move_stale_children(run: &mut Run, candidate: &Candidate, min_age: Duration) -> io::Result<()> {
-    let run_dir = run.state.quarantine_dir().join(&run.id);
     let now = SystemTime::now();
     let children = match fs::read_dir(&candidate.path) {
         Ok(children) => children,
@@ -71,24 +70,31 @@ pub(crate) fn move_stale_children(run: &mut Run, candidate: &Candidate, min_age:
             run.record(entry)?;
             continue;
         }
-        // The entry count makes the name unique across candidates of one run, which share this folder.
-        let dest = run_dir.join(format!("{}-{index}-{name}", run.entries.len()));
-        let mut entry = run.entry(candidate, original.clone(), bytes, Outcome::Pending);
-        entry.quarantined_at = Some(dest.clone());
-        journal::append(run.state, &entry)?;
-        // Locked files and cross-volume moves fail here; the item simply stays where it was.
-        match fs::create_dir_all(&run_dir).and_then(|()| fs::rename(&original, &dest)) {
-            Ok(()) => {
-                run.budget -= bytes;
-                entry.outcome = Outcome::Done;
-            }
-            Err(e) => {
-                entry = Entry { bytes: 0, quarantined_at: None, outcome: Outcome::Failed { error: e.to_string() }, ..entry };
-            }
-        }
-        run.record(entry)?;
+        move_into(run, candidate, original, &format!("{index}-{name}"), bytes)?;
     }
     Ok(())
+}
+
+/// Renames `original` into this run's quarantine folder, journaling the intent before the disk is
+/// touched and the result after. The caller has checked that `bytes` fits the budget.
+pub(crate) fn move_into(run: &mut Run, candidate: &Candidate, original: PathBuf, name: &str, bytes: u64) -> io::Result<()> {
+    let run_dir = run.state.quarantine_dir().join(&run.id);
+    // The entry count makes the name unique across candidates of one run, which share this folder.
+    let dest = run_dir.join(format!("{}-{name}", run.entries.len()));
+    let mut entry = run.entry(candidate, original.clone(), bytes, Outcome::Pending);
+    entry.quarantined_at = Some(dest.clone());
+    journal::append(run.state, &entry)?;
+    // Locked files and cross-volume moves fail here; the item simply stays where it was.
+    match fs::create_dir_all(&run_dir).and_then(|()| fs::rename(&original, &dest)) {
+        Ok(()) => {
+            run.budget -= bytes;
+            entry.outcome = Outcome::Done;
+        }
+        Err(e) => {
+            entry = Entry { bytes: 0, quarantined_at: None, outcome: Outcome::Failed { error: e.to_string() }, ..entry };
+        }
+    }
+    run.record(entry)
 }
 
 /// Puts back everything a run quarantined. Items whose original path is occupied again are left in
@@ -107,6 +113,10 @@ pub fn restore(state: &State, run_id: &str) -> io::Result<Vec<Entry>> {
         let mut entry = Entry { at_ms: now_millis(), trigger: Trigger::Manual, action: "restore".into(), ..past };
         if entry.path.exists() {
             entry.outcome = Outcome::Skipped { reason: "original path exists again".into() };
+        } else if let Some(parent) = entry.path.parent().filter(|parent| !parent.is_dir()) {
+            // Not recreated: that would bring back, say, a `node_modules` without its repository.
+            let error = format!("the folder it came from no longer exists ({}); the item stays in quarantine", parent.display());
+            entry.outcome = Outcome::Failed { error };
         } else {
             entry.outcome = Outcome::Pending;
             journal::append(state, &entry)?;
@@ -126,6 +136,21 @@ pub fn restore(state: &State, run_id: &str) -> io::Result<Vec<Entry>> {
 /// for quarantined items, and the only irreversible one.
 pub fn purge(state: &State, max_age: Duration, trigger: Trigger) -> io::Result<Vec<Entry>> {
     purge_while(state, max_age, trigger, || true)
+}
+
+/// Permanently deletes one run now, whatever its age: how a person frees its space without
+/// waiting for it to expire.
+pub fn purge_run(state: &State, run_id: &str, trigger: Trigger) -> io::Result<Vec<Entry>> {
+    let _lock = state.lock()?;
+    // Run ids are creation timestamps. Anything else, `..` included, must never name the folder
+    // handed to a recursive delete.
+    let invalid = |_| io::Error::new(io::ErrorKind::InvalidInput, format!("not a run id: {run_id}"));
+    let created_ms: u64 = run_id.parse().map_err(invalid)?;
+    let path = state.quarantine_dir().join(created_ms.to_string());
+    if !path.is_dir() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, format!("no quarantine run {created_ms}")));
+    }
+    Ok(vec![delete_run(state, created_ms, path, trigger)?])
 }
 
 /// Like `purge`, oldest run first, stopping as soon as `needed` returns false.
@@ -173,28 +198,31 @@ pub(crate) fn purge_locked(
         if !needed() {
             break;
         }
-        let name = created_ms.to_string();
-        let bytes = dir_size(&path);
-        let mut entry = Entry {
-            at_ms: now_millis(),
-            run_id: name,
-            trigger,
-            label: "Quarantine run".into(),
-            path,
-            action: "purge".into(),
-            bytes,
-            outcome: Outcome::Pending,
-            quarantined_at: None,
-            note: None,
-        };
-        journal::append(state, &entry)?;
-        entry.outcome = match fs::remove_dir_all(&entry.path) {
-            Ok(()) => Outcome::Purged,
-            Err(e) => Outcome::Failed { error: e.to_string() },
-        };
-        entry.at_ms = now_millis();
-        journal::append(state, &entry)?;
-        purged.push(entry);
+        purged.push(delete_run(state, created_ms, path, trigger)?);
     }
     Ok(purged)
+}
+
+/// Deletes one run folder for good, journaling the intent before and the result after.
+fn delete_run(state: &State, created_ms: u64, path: PathBuf, trigger: Trigger) -> io::Result<Entry> {
+    let mut entry = Entry {
+        at_ms: now_millis(),
+        run_id: created_ms.to_string(),
+        trigger,
+        label: "Quarantine run".into(),
+        bytes: dir_size(&path),
+        path,
+        action: "purge".into(),
+        outcome: Outcome::Pending,
+        quarantined_at: None,
+        note: None,
+    };
+    journal::append(state, &entry)?;
+    entry.outcome = match fs::remove_dir_all(&entry.path) {
+        Ok(()) => Outcome::Purged,
+        Err(e) => Outcome::Failed { error: e.to_string() },
+    };
+    entry.at_ms = now_millis();
+    journal::append(state, &entry)?;
+    Ok(entry)
 }

@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
+use crate::rules::git::{comparable_session_cwds, is_inside, normalize};
+
 /// Seconds between the Windows FILETIME epoch (1601) and the Unix epoch.
 const FILETIME_UNIX_OFFSET_SECS: u64 = 11_644_473_600;
 const FILETIME_TICKS_PER_SEC: u64 = 10_000_000;
@@ -36,6 +38,65 @@ impl ProcessSnapshot {
     /// a process can hold files in a directory without sitting in it.
     pub fn cwds(&self) -> Vec<PathBuf> {
         self.0.processes().values().filter_map(|p| p.cwd()).map(Path::to_path_buf).collect()
+    }
+}
+
+/// Who is currently using which directory. `None` means the signal could not
+/// be collected, which must never be read as "nobody".
+pub struct Liveness {
+    pub(crate) session_cwds: Option<Vec<String>>,
+    pub(crate) process_cwds: Option<Vec<String>>,
+}
+
+impl Liveness {
+    pub fn capture(home: &Path) -> Self {
+        let normalize_all = |paths: Vec<PathBuf>| paths.iter().map(|p| normalize(p)).collect::<Vec<_>>();
+        let Some(processes) = ProcessSnapshot::capture() else {
+            return Self { session_cwds: None, process_cwds: None };
+        };
+        Self {
+            session_cwds: live_session_cwds(home, &processes).map(|cwds| comparable_session_cwds(&cwds)),
+            // Our own cwd is always readable, so an empty list means the probe is broken.
+            process_cwds: Some(normalize_all(processes.cwds())).filter(|cwds| !cwds.is_empty()),
+        }
+    }
+
+    /// Why `dir` (in `normalize` form) is in use, going by the signals that could be read.
+    /// A session counts when it runs inside `dir` or in a folder containing it: a session in a
+    /// repository works in the worktrees below it.
+    pub(crate) fn user_of(&self, dir: &str) -> Option<String> {
+        self.user(dir, true)
+    }
+
+    /// Like `user_of`, for something running inside `dir` only. A session opened in the home
+    /// folder would otherwise claim every repository on the disk.
+    pub(crate) fn user_inside(&self, dir: &str) -> Option<String> {
+        self.user(dir, false)
+    }
+
+    fn user(&self, dir: &str, from_above: bool) -> Option<String> {
+        if let Some(cwds) = &self.session_cwds
+            && let Some(cwd) = cwds.iter().find(|cwd| is_inside(cwd, dir) || (from_above && is_inside(dir, cwd)))
+        {
+            return Some(format!("A live Claude Code session is running in {cwd}"));
+        }
+        if let Some(cwds) = &self.process_cwds
+            && cwds.iter().any(|cwd| is_inside(cwd, dir))
+        {
+            return Some("A running process has its working directory inside".into());
+        }
+        None
+    }
+
+    /// Which signal could not be read, if any: `user_of` finding nobody proves nothing then.
+    pub(crate) fn unreadable(&self) -> Option<&'static str> {
+        if self.session_cwds.is_none() {
+            Some("Could not read the Claude Code session registry")
+        } else if self.process_cwds.is_none() {
+            Some("Could not read process working directories")
+        } else {
+            None
+        }
     }
 }
 

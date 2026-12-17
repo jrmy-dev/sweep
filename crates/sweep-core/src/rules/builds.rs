@@ -9,9 +9,9 @@ use std::time::{Duration, SystemTime};
 use rayon::prelude::*;
 
 use crate::candidate::{Action, Candidate, Kind, Verdict};
-use crate::sessions::{ProcessSnapshot, live_session_cwds};
-use crate::rules::git::{comparable_session_cwds, git, git_command, is_inside, normalize, repositories};
-use crate::size::{dir_size, is_older};
+use crate::sessions::Liveness;
+use crate::rules::git::{git, git_command, normalize, repositories};
+use crate::size::{dir_size, is_older, is_reparse_point, is_tree_older};
 use crate::ScanConfig;
 
 /// Marker files of a project type and the directories its build or install recreates.
@@ -23,24 +23,64 @@ const ARTIFACTS: [(&[&str], &[&str]); 4] = [
     (&["build.gradle", "build.gradle.kts"], &["build", ".gradle"]),
 ];
 
-pub fn scan(config: &ScanConfig) -> Vec<Candidate> {
-    let repos = repositories(config);
+/// A write inside a build directory this recently may come from a build that is still running,
+/// which git activity says nothing about.
+const BUILD_QUIET: Duration = Duration::from_secs(24 * 3600);
 
-    // An unreadable registry cannot prove a repository unused, so nothing is reported at all.
-    let Some(session_cwds) = ProcessSnapshot::capture().and_then(|p| live_session_cwds(&config.home, &p)) else {
-        return Vec::new();
-    };
-    let session_cwds = comparable_session_cwds(&session_cwds);
-
-    repos.par_iter().flat_map(|repo| scan_repo(repo, config.build_min_age, &session_cwds)).collect()
+/// `liveness` must have been captured before any rule started a git child process, which
+/// would otherwise show up in it as a process working in the repository.
+pub fn scan(config: &ScanConfig, liveness: &Liveness) -> Vec<Candidate> {
+    repositories(config).par_iter().flat_map(|repo| scan_repo(repo, config.build_min_age, liveness)).collect()
 }
 
-fn scan_repo(repo: &Path, min_age: Duration, session_cwds: &[String]) -> Vec<Candidate> {
-    let repo_path = normalize(repo);
-    if session_cwds.iter().any(|cwd| is_inside(cwd, &repo_path) || is_inside(&repo_path, cwd)) {
-        return Vec::new();
+/// Re-runs every gate on one build directory, right before it is moved: builds and sessions
+/// start between the scan and the action. Only `Safe` means that every gate passed; the
+/// candidate itself stays `review`, because a person approves each one.
+pub fn recheck(artifact: &Path, config: &ScanConfig) -> (Verdict, String) {
+    // `symlink_metadata` does not follow links: a junction must be seen as one, not as its target.
+    let meta = match fs::symlink_metadata(artifact) {
+        Ok(meta) if meta.is_dir() && !is_reparse_point(&meta) => meta,
+        Ok(_) => return (Verdict::Keep, "No longer a plain directory; links are never moved".into()),
+        Err(e) => return (Verdict::Keep, format!("The directory could not be read: {e}")),
+    };
+    // The innermost one: a repository nested in another is judged on its own activity.
+    let repo = repositories(config).into_iter().filter(|repo| artifact.starts_with(repo)).max_by_key(|repo| repo.components().count());
+    let Some(repo) = repo else {
+        return (Verdict::Keep, "Not inside a repository found under the configured roots".into());
+    };
+    // The .NET pair rule is left out on purpose: once `bin` is in quarantine, `obj` is alone.
+    let named = |project: &Path| artifact.file_name().and_then(|n| n.to_str()).is_some_and(|n| artifact_names(project).contains(&n));
+    if !artifact.parent().is_some_and(|project| project_dirs(&repo).iter().any(|p| p == project) && named(project)) {
+        return (Verdict::Keep, "Not a build or dependency folder of a project in this repository".into());
     }
-    if !is_inactive(repo, min_age) {
+    // The slow walk comes first, so that the gates most likely to change are checked last.
+    if !is_tree_older(artifact, &meta, SystemTime::now(), BUILD_QUIET) {
+        return (Verdict::Keep, "Something inside was modified in the last 24 hours; a build may be running".into());
+    }
+    if ignored(&repo, vec![artifact.to_path_buf()]).is_empty() {
+        return (Verdict::Keep, "Git does not report it as ignored".into());
+    }
+    if !is_inactive(&repo, config.build_min_age) {
+        return (Verdict::Keep, "The repository has recent git activity, or its git state could not be read".into());
+    }
+    if let Some(blocked) = in_use(&repo, &Liveness::capture(&config.home)) {
+        return blocked;
+    }
+    (Verdict::Safe, "Still ignored by git, in a repository that is inactive and unused".into())
+}
+
+/// Why the repository must be left alone, going by who is working in it. A signal that could
+/// not be read blocks as well: it cannot prove the repository unused. A session in a folder
+/// above the repository does not block: the other gates see it as soon as it builds here.
+fn in_use(repo: &Path, liveness: &Liveness) -> Option<(Verdict, String)> {
+    if let Some(reason) = liveness.user_inside(&normalize(repo)) {
+        return Some((Verdict::Keep, format!("Repository in use: {reason}")));
+    }
+    liveness.unreadable().map(|reason| (Verdict::Review, reason.into()))
+}
+
+fn scan_repo(repo: &Path, min_age: Duration, liveness: &Liveness) -> Vec<Candidate> {
+    if in_use(repo, liveness).is_some() || !is_inactive(repo, min_age) {
         return Vec::new();
     }
     let repo_name = repo.file_name().unwrap_or_default().to_string_lossy();
@@ -53,15 +93,15 @@ fn scan_repo(repo: &Path, min_age: Duration, session_cwds: &[String]) -> Vec<Can
             let owner = Path::new(&*repo_name).join(relative).to_string_lossy().replace('\\', "/");
             let owner = owner.trim_end_matches('/');
             Candidate {
-                kind: Kind::ToolCache,
+                kind: Kind::BuildArtifacts,
                 label: format!("{} ({owner})", dir.file_name().unwrap_or_default().to_string_lossy()),
                 bytes: dir_size(&dir),
                 exact: true,
                 verdict: Verdict::Review,
-                reason: format!("Ignored by git, in a repository with no commit or git activity for {days} days"),
-                action: Action::Manual {
-                    hint: format!("Delete {}; the next build or install recreates it", dir.display()),
-                },
+                reason: format!(
+                    "Ignored by git, in a repository with no commit or git activity for {days} days; the next build or install recreates it"
+                ),
+                action: Action::QuarantinePath,
                 path: dir,
             }
         })
@@ -75,25 +115,39 @@ fn project_dirs(repo: &Path) -> Vec<PathBuf> {
         let name = name.to_string_lossy();
         // Hidden and artifact directories hold third-party projects, never the user's own.
         let skipped = name.starts_with('.') || ARTIFACTS.iter().any(|(_, dirs)| dirs.contains(&&*name));
+        // A sub-directory with its own `.git` is a submodule, a nested repository or a linked
+        // worktree: its activity is not this repository's, so its output is not judged here.
+        let shares_git = entry.path().join(".git").try_exists().is_ok_and(|found| !found);
         // `file_type` does not follow links, so a junction can never lead outside the repository.
-        (!skipped && entry.file_type().is_ok_and(|t| t.is_dir())).then(|| entry.path())
+        (!skipped && shares_git && entry.file_type().is_ok_and(|t| t.is_dir())).then(|| entry.path())
     });
     std::iter::once(repo.to_path_buf()).chain(nested).collect()
 }
 
-fn artifact_dirs(project: &Path) -> Vec<PathBuf> {
-    let existing = |names: &[&str]| names.iter().map(|n| project.join(n)).filter(|p| p.is_dir()).collect::<Vec<_>>();
-    let mut found: Vec<PathBuf> = ARTIFACTS
+/// Directory names that a build or install recreates in `project`, going by its marker files.
+fn artifact_names(project: &Path) -> Vec<&'static str> {
+    let mut names: Vec<&str> = ARTIFACTS
         .iter()
         .filter(|(markers, _)| markers.iter().any(|m| project.join(m).is_file()))
-        .flat_map(|(_, dirs)| existing(dirs))
+        .flat_map(|(_, dirs)| dirs.iter().copied())
         .collect();
     let has_csproj = fs::read_dir(project)
         .is_ok_and(|entries| entries.flatten().any(|e| e.path().extension().is_some_and(|ext| ext == "csproj")));
+    if has_csproj {
+        names.extend(["bin", "obj"]);
+    }
+    names
+}
+
+fn artifact_dirs(project: &Path) -> Vec<PathBuf> {
+    // Not followed: a junction named `node_modules` leads to a directory that belongs elsewhere,
+    // and it would be measured, then moved, as if it were this project's.
+    let plain = |dir: &PathBuf| fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir() && !is_reparse_point(&meta));
+    let mut found: Vec<PathBuf> = artifact_names(project).iter().map(|name| project.join(name)).filter(plain).collect();
     // `bin` alone is a common name for hand-written scripts; only the pair is a .NET build output.
-    let dotnet = existing(&["bin", "obj"]);
-    if has_csproj && dotnet.len() == 2 {
-        found.extend(dotnet);
+    let has = |name: &str| found.iter().any(|dir| dir.ends_with(name));
+    if has("bin") != has("obj") {
+        found.retain(|dir| !dir.ends_with("bin") && !dir.ends_with("obj"));
     }
     found
 }
@@ -157,12 +211,13 @@ mod tests {
 
     const OLD: Duration = Duration::ZERO;
     const RECENT: Duration = Duration::from_secs(86_400);
+    const DAY: Duration = Duration::from_secs(86_400);
 
     struct Fixture(PathBuf);
 
     impl Fixture {
         /// A committed repository ignoring `node_modules/` only, with a Node project at the
-        /// root, a Rust project in `api/` and build output for both.
+        /// root, a Rust project in `api/` and build output for both, last written two days ago.
         fn new(name: &str) -> Self {
             let root = std::env::temp_dir().join(format!("sweep-builds-{}-{name}", std::process::id()));
             // `create_dir` fails on an existing directory, so cleanup can never hit foreign data.
@@ -179,12 +234,24 @@ mod tests {
             for dir in ["node_modules", "dist", "api/target"] {
                 fs::create_dir(repo.join(dir)).unwrap();
                 fs::write(repo.join(dir).join("out.bin"), [0u8; 10]).unwrap();
+                backdate(&repo.join(dir), 2 * DAY);
             }
             fixture
         }
 
         fn repo(&self) -> PathBuf {
             self.0.join("repo")
+        }
+
+        /// The fixture is the only repository root, and its empty home has no session registry:
+        /// a session of the developer running the tests cannot change the outcome.
+        fn config(&self, build_min_age: Duration) -> ScanConfig {
+            ScanConfig {
+                home: self.0.join("home"),
+                repo_roots: vec![self.0.clone()],
+                build_min_age,
+                ..ScanConfig::from_env().unwrap()
+            }
         }
     }
 
@@ -200,45 +267,89 @@ mod tests {
             .arg(dir)
             .args(["-c", "user.name=sweep", "-c", "user.email=sweep@example.invalid", "-c", "commit.gpgsign=false"])
             .args(args)
+            // Commits are dated long ago, so that a test can age the rest of the git state.
+            .env("GIT_COMMITTER_DATE", "2001-01-01T00:00:00+0000")
             .status()
             .unwrap();
         assert!(status.success(), "git {args:?} failed");
     }
 
+    /// Moves the modification time of `path`, and of everything below it, `age` into the past.
+    fn backdate(path: &Path, age: Duration) {
+        if path.is_dir() {
+            fs::read_dir(path).unwrap().for_each(|entry| backdate(&entry.unwrap().path(), age));
+        }
+        let mut options = fs::OpenOptions::new();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_FLAG_BACKUP_SEMANTICS: Windows refuses to open a directory without it.
+            options.write(true).custom_flags(0x0200_0000);
+        }
+        #[cfg(not(windows))]
+        options.read(true);
+        options.open(path).unwrap().set_modified(SystemTime::now() - age).unwrap();
+    }
+
+    /// Tests of the scan never read the real registry or process table.
+    fn nobody() -> Liveness {
+        Liveness { session_cwds: Some(Vec::new()), process_cwds: Some(Vec::new()) }
+    }
+
+    fn blocked_by(artifact: &Path, config: &ScanConfig, text: &str) {
+        let (verdict, reason) = recheck(artifact, config);
+        assert_ne!(verdict, Verdict::Safe, "{reason}");
+        assert!(reason.contains(text), "{reason}");
+    }
+
     #[test]
     fn ignored_artifacts_of_an_inactive_repo_are_reported() {
         let fx = Fixture::new("inactive");
-        let found = scan_repo(&fx.repo(), OLD, &[]);
+        let found = scan_repo(&fx.repo(), OLD, &nobody());
         // `api/target` is not ignored and `dist` is never considered.
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].label, "node_modules (repo)");
         assert_eq!(found[0].path, fx.repo().join("node_modules"));
         assert_eq!(found[0].bytes, 10);
-        assert_eq!(found[0].verdict, Verdict::Review);
-        assert!(matches!(found[0].action, Action::Manual { .. }));
+        // Movable, but only once a person has approved it.
+        assert_eq!((found[0].kind, found[0].verdict), (Kind::BuildArtifacts, Verdict::Review));
+        assert_eq!(found[0].action, Action::QuarantinePath);
+        assert_eq!(serde_json::to_string(&found[0].action).unwrap(), r#"{"type":"quarantine_path"}"#);
     }
 
     #[test]
     fn nested_project_is_labelled_with_its_folder() {
         let fx = Fixture::new("nested");
         fs::write(fx.repo().join(".git/info/exclude"), "target/\n").unwrap();
-        let labels: Vec<String> = scan_repo(&fx.repo(), OLD, &[]).into_iter().map(|c| c.label).collect();
+        let labels: Vec<String> = scan_repo(&fx.repo(), OLD, &nobody()).into_iter().map(|c| c.label).collect();
         assert!(labels.contains(&"target (repo/api)".to_owned()), "{labels:?}");
+
+        // With a `.git` of its own, `api` is another checkout whose activity this repository cannot see.
+        fs::write(fx.repo().join("api/.git"), "gitdir: elsewhere").unwrap();
+        let labels: Vec<String> = scan_repo(&fx.repo(), OLD, &nobody()).into_iter().map(|c| c.label).collect();
+        assert_eq!(labels, ["node_modules (repo)"]);
+        blocked_by(&fx.repo().join("api/target"), &fx.config(OLD), "Not a build or dependency folder");
     }
 
     #[test]
     fn active_repo_is_left_alone() {
         let fx = Fixture::new("active");
-        assert!(scan_repo(&fx.repo(), RECENT, &[]).is_empty());
+        assert!(scan_repo(&fx.repo(), RECENT, &nobody()).is_empty());
     }
 
     #[test]
-    fn repo_with_a_live_session_is_left_alone() {
+    fn repo_in_use_or_of_unknown_use_is_left_alone() {
         let fx = Fixture::new("session");
-        let inside = [normalize(&fx.repo().join("api"))];
-        assert!(scan_repo(&fx.repo(), OLD, &inside).is_empty());
-        let elsewhere = [normalize(&fx.0.join("other"))];
-        assert_eq!(scan_repo(&fx.repo(), OLD, &elsewhere).len(), 1);
+        let inside = vec![normalize(&fx.repo().join("api"))];
+        // A sibling folder, and the folder holding the repository, as a session in the home folder would be.
+        let elsewhere = vec![normalize(&fx.0.join("other")), normalize(&fx.0)];
+        let found = |liveness: Liveness| scan_repo(&fx.repo(), OLD, &liveness).len();
+        assert_eq!(found(Liveness { session_cwds: Some(inside.clone()), ..nobody() }), 0);
+        assert_eq!(found(Liveness { process_cwds: Some(inside), ..nobody() }), 0);
+        assert_eq!(found(Liveness { session_cwds: Some(elsewhere.clone()), process_cwds: Some(elsewhere) }), 1);
+        // A signal that could not be read proves nothing.
+        assert_eq!(found(Liveness { session_cwds: None, ..nobody() }), 0);
+        assert_eq!(found(Liveness { process_cwds: None, ..nobody() }), 0);
     }
 
     #[test]
@@ -250,5 +361,118 @@ mod tests {
         assert!(artifact_dirs(&project).is_empty());
         fs::create_dir(project.join("obj")).unwrap();
         assert_eq!(artifact_dirs(&project).len(), 2);
+    }
+
+    #[test]
+    fn recheck_blocks_once_git_no_longer_ignores_the_artifact() {
+        let fx = Fixture::new("unignored");
+        let (config, artifact) = (fx.config(OLD), fx.repo().join("node_modules"));
+        assert_eq!(recheck(&artifact, &config).0, Verdict::Safe);
+
+        // A file added by force is tracked work, whatever the ignore rules say about its folder.
+        run(&fx.repo(), &["add", "-f", "node_modules/out.bin"]);
+        blocked_by(&artifact, &config, "ignored");
+        run(&fx.repo(), &["rm", "-q", "--cached", "node_modules/out.bin"]);
+        assert_eq!(recheck(&artifact, &config).0, Verdict::Safe);
+
+        fs::write(fx.repo().join(".gitignore"), "").unwrap();
+        blocked_by(&artifact, &config, "ignored");
+        assert!(artifact.join("out.bin").exists());
+    }
+
+    #[test]
+    fn recheck_blocks_once_the_repository_is_active_again() {
+        let fx = Fixture::new("reactivated");
+        let (config, artifact) = (fx.config(30 * DAY), fx.repo().join("node_modules"));
+        blocked_by(&artifact, &config, "recent git activity");
+        for file in ["HEAD", "index"] {
+            backdate(&fx.repo().join(".git").join(file), 40 * DAY);
+        }
+        assert_eq!(recheck(&artifact, &config).0, Verdict::Safe);
+
+        // Staging a file rewrites the index, which is how work shows before any commit.
+        fs::write(fx.repo().join("notes.txt"), "wip").unwrap();
+        run(&fx.repo(), &["add", "notes.txt"]);
+        blocked_by(&artifact, &config, "recent git activity");
+    }
+
+    #[test]
+    fn recheck_blocks_while_a_session_sits_in_the_repository() {
+        let fx = Fixture::new("claimed");
+        let (config, artifact) = (fx.config(OLD), fx.repo().join("node_modules"));
+        assert_eq!(recheck(&artifact, &config).0, Verdict::Safe);
+
+        // This test process stands in for the session: its pid is live, its recorded cwd is in the repository.
+        let sessions = config.home.join(".claude/sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        let session = serde_json::json!({ "pid": std::process::id(), "cwd": fx.repo().join("api") });
+        fs::write(sessions.join("1.json"), session.to_string()).unwrap();
+        blocked_by(&artifact, &config, "A live Claude Code session is running in");
+
+        // A registry that cannot be understood is not an empty one.
+        fs::write(sessions.join("1.json"), "{").unwrap();
+        let (verdict, reason) = recheck(&artifact, &config);
+        assert_eq!(verdict, Verdict::Review, "{reason}");
+    }
+
+    #[test]
+    fn recheck_refuses_what_the_scan_would_not_propose() {
+        let fx = Fixture::new("refused");
+        let config = fx.config(OLD);
+        let repo = fx.repo();
+        fs::write(repo.join(".gitignore"), "node_modules/\ndist/\ndata/\n").unwrap();
+        fs::create_dir(repo.join("data")).unwrap();
+        backdate(&repo.join("data"), 2 * DAY);
+
+        // Ignored, but not something a build recreates.
+        blocked_by(&repo.join("dist"), &config, "Not a build or dependency folder");
+        blocked_by(&repo.join("data"), &config, "Not a build or dependency folder");
+        blocked_by(&repo.join("api/target"), &config, "ignored");
+        blocked_by(&repo.join("api/gone"), &config, "could not be read");
+        blocked_by(&repo.join("package.json"), &config, "plain directory");
+        let elsewhere = ScanConfig { repo_roots: vec![fx.0.join("home")], ..fx.config(OLD) };
+        blocked_by(&repo.join("node_modules"), &elsewhere, "configured roots");
+
+        assert_eq!(recheck(&repo.join("node_modules"), &config).0, Verdict::Safe);
+        fs::create_dir(repo.join("node_modules/.cache")).unwrap();
+        blocked_by(&repo.join("node_modules"), &config, "24 hours");
+    }
+
+    #[test]
+    fn half_of_a_dotnet_pair_still_passes_the_recheck() {
+        let fx = Fixture::new("dotnet-half");
+        let (config, repo) = (fx.config(OLD), fx.repo());
+        fs::write(repo.join(".gitignore"), "bin/\nobj/\n").unwrap();
+        fs::write(repo.join("app.csproj"), "").unwrap();
+        for dir in ["bin", "obj"] {
+            fs::create_dir(repo.join(dir)).unwrap();
+            backdate(&repo.join(dir), 2 * DAY);
+        }
+        assert_eq!(scan_repo(&repo, OLD, &nobody()).len(), 2);
+        // What a clean does to the first of the two.
+        fs::remove_dir(repo.join("bin")).unwrap();
+        assert!(scan_repo(&repo, OLD, &nobody()).is_empty());
+        assert_eq!(recheck(&repo.join("obj"), &config).0, Verdict::Safe);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_is_neither_proposed_nor_passed() {
+        let fx = Fixture::new("junction");
+        let (config, repo) = (fx.config(OLD), fx.repo());
+        let elsewhere = fx.0.join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        fs::write(elsewhere.join("precious.txt"), b"data").unwrap();
+        backdate(&elsewhere, 2 * DAY);
+        fs::remove_dir_all(repo.join("node_modules")).unwrap();
+        // A junction needs no privilege, unlike a symlink.
+        let made = Command::new("cmd").args(["/C", "mklink", "/J"]).arg(repo.join("node_modules")).arg(&elsewhere).output().unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+
+        assert!(scan_repo(&repo, OLD, &nobody()).is_empty());
+        blocked_by(&repo.join("node_modules"), &config, "links are never moved");
+        // Removing a junction with `remove_dir` drops the link only, never its target.
+        fs::remove_dir(repo.join("node_modules")).unwrap();
+        assert!(elsewhere.join("precious.txt").exists());
     }
 }

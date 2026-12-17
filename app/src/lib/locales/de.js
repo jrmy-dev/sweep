@@ -60,6 +60,7 @@ export default {
   'candidates.result': '{done} erledigt · {skipped} übersprungen · {failed} fehlgeschlagen',
   'candidates.freed': '{size} freigegeben',
   'candidates.quarantined': '{size} in Quarantäne verschoben',
+  'candidates.stillOnDisk': 'Elemente in Quarantäne belegen weiter Speicherplatz, bis du sie unter „Quarantäne“ löschst oder sie ablaufen.',
 
   'history.filter': 'Nach Auslöser filtern',
   'history.when': 'Wann',
@@ -91,7 +92,7 @@ export default {
   'status.quarantined': 'in Quarantäne',
   'status.pending': 'unterbrochen',
 
-  'quarantine.intro': 'Elemente in Quarantäne belegen weiter Speicherplatz, bis sie ablaufen. Beim Wiederherstellen kommen sie an ihren ursprünglichen Ort zurück.',
+  'quarantine.intro': 'Elemente in Quarantäne belegen weiter Speicherplatz, bis sie ablaufen oder du sie hier löschst. Beim Wiederherstellen kommen sie an ihren ursprünglichen Ort zurück.',
   'quarantine.moved': 'Verschoben',
   'quarantine.items': 'Elemente',
   'quarantine.size': 'Größe',
@@ -99,6 +100,10 @@ export default {
   'quarantine.itemCount_one': '{count} Element',
   'quarantine.itemCount_other': '{count} Elemente',
   'quarantine.restore': 'Wiederherstellen',
+  'quarantine.delete': 'Jetzt löschen',
+  'quarantine.confirmDelete': 'Löschen bestätigen',
+  'quarantine.confirmHint': 'Klicke erneut, um diese Elemente endgültig zu löschen. Das lässt sich nicht rückgängig machen.',
+  'quarantine.deleted': 'Endgültig gelöscht: {size} freigegeben.',
   'quarantine.partial': 'Nur {count} von {total} Elementen wurden wiederhergestellt. Die übrigen stehen im Verlauf.',
   'quarantine.contents': 'Inhalt',
   'quarantine.empty': 'Die Quarantäne ist leer.',

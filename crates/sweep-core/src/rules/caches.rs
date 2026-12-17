@@ -188,16 +188,6 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
             "Remove unused images in Android Studio SDK Manager, or `sdkmanager --uninstall \"system-images;...\"`",
         ),
         rule(
-            Kind::VirtualDisk,
-            "Docker data disk",
-            local.join("Docker/wsl/disk"),
-            false,
-            Verdict::Review,
-            "Virtual disk never shrinks on its own: prune, then compact",
-            // Never run for the user: a prune also drops stopped containers and their data.
-            manual("Run `docker system prune` yourself, then compact the disk from Docker Desktop"),
-        ),
-        rule(
             Kind::AgentData,
             "claude-mem database",
             home.join(".claude-mem"),

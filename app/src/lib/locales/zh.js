@@ -60,6 +60,7 @@ export default {
   'candidates.result': '完成 {done} · 跳过 {skipped} · 失败 {failed}',
   'candidates.freed': '已释放 {size}',
   'candidates.quarantined': '{size} 已移入隔离区',
+  'candidates.stillOnDisk': '隔离的项目仍占用磁盘空间，直到你在“隔离区”中删除它们或它们过期。',
 
   'history.filter': '按触发方式筛选',
   'history.when': '时间',
@@ -91,7 +92,7 @@ export default {
   'status.quarantined': '已隔离',
   'status.pending': '已中断',
 
-  'quarantine.intro': '隔离的项目在过期前仍占用磁盘空间。恢复后会放回原来的位置。',
+  'quarantine.intro': '隔离的项目在过期或你在此处删除之前仍占用磁盘空间。恢复后会放回原来的位置。',
   'quarantine.moved': '移入时间',
   'quarantine.items': '项目',
   'quarantine.size': '大小',
@@ -99,6 +100,10 @@ export default {
   'quarantine.itemCount_one': '{count} 项',
   'quarantine.itemCount_other': '{count} 项',
   'quarantine.restore': '恢复',
+  'quarantine.delete': '立即删除',
+  'quarantine.confirmDelete': '确认删除',
+  'quarantine.confirmHint': '再次点击将永久删除这些项目，此操作无法撤销。',
+  'quarantine.deleted': '已永久删除，释放了 {size}。',
   'quarantine.partial': '{total} 个项目中仅恢复了 {count} 个，其余见历史记录。',
   'quarantine.contents': '内容',
   'quarantine.empty': '隔离区是空的。',

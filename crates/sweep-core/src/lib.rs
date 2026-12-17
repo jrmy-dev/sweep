@@ -70,12 +70,16 @@ pub struct ScanReport {
 
 pub fn scan(config: &ScanConfig) -> ScanReport {
     let start = Instant::now();
-    let ((mut candidates, worktrees), builds) = rayon::join(
-        || rayon::join(|| rules::caches::scan(config), || rules::worktrees::scan(config)),
-        || rules::builds::scan(config),
+    // Captured once, before any rule starts a git child process: `git -C <repo>` sits in the
+    // repository, and would be seen there by another rule as a process using it.
+    let liveness = sessions::Liveness::capture(&config.home);
+    let ((mut candidates, worktrees), (builds, docker)) = rayon::join(
+        || rayon::join(|| rules::caches::scan(config), || rules::worktrees::scan(config, &liveness)),
+        || rayon::join(|| rules::builds::scan(config, &liveness), || rules::docker::scan(config)),
     );
     candidates.extend(worktrees);
     candidates.extend(builds);
+    candidates.extend(docker);
     candidates.retain(|c| c.bytes > 0);
     // Approvals name a candidate by its label, so two candidates must never share one
     // (same folder name in two repositories, for instance): the path settles it.

@@ -61,6 +61,7 @@ export default {
   'candidates.result': 'Terminés : {done} · Ignorés : {skipped} · Échecs : {failed}',
   'candidates.freed': '{size} libérés',
   'candidates.quarantined': '{size} mis en quarantaine',
+  'candidates.stillOnDisk': 'Les éléments en quarantaine occupent encore le disque tant que vous ne les supprimez pas dans Quarantaine ou qu’ils n’ont pas expiré.',
 
   'history.filter': 'Filtrer par origine',
   'history.when': 'Quand',
@@ -92,7 +93,7 @@ export default {
   'status.quarantined': 'en quarantaine',
   'status.pending': 'interrompu',
 
-  'quarantine.intro': 'Les éléments en quarantaine occupent encore le disque jusqu’à leur expiration. Les restaurer les remet à leur emplacement d’origine.',
+  'quarantine.intro': 'Les éléments en quarantaine occupent encore le disque jusqu’à leur expiration, ou jusqu’à ce que vous les supprimiez ici. Les restaurer les remet à leur emplacement d’origine.',
   'quarantine.moved': 'Déplacé',
   'quarantine.items': 'Éléments',
   'quarantine.size': 'Taille',
@@ -100,6 +101,10 @@ export default {
   'quarantine.itemCount_one': '{count} élément',
   'quarantine.itemCount_other': '{count} éléments',
   'quarantine.restore': 'Restaurer',
+  'quarantine.delete': 'Supprimer maintenant',
+  'quarantine.confirmDelete': 'Confirmer la suppression',
+  'quarantine.confirmHint': 'Cliquez de nouveau pour supprimer définitivement ces éléments. Cette action est irréversible.',
+  'quarantine.deleted': 'Suppression définitive : {size} libérés.',
   'quarantine.partial': 'Seuls {count} éléments sur {total} ont été restaurés. Les autres figurent dans l’historique.',
   'quarantine.contents': 'Contenu',
   'quarantine.empty': 'La quarantaine est vide.',

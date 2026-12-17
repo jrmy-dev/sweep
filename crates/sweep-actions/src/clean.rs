@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use sweep_core::rules::git::git_command;
-use sweep_core::rules::worktrees;
+use sweep_core::rules::{builds, worktrees};
 use sweep_core::size::dir_size;
 use sweep_core::{Action, Candidate, ScanConfig, Verdict};
 
@@ -131,14 +131,14 @@ impl Run<'_> {
         self.record(entry)
     }
 
-    fn recently(&self, path: &Path, outcome: impl Fn(&Outcome) -> bool) -> bool {
-        self.recent.iter().any(|e| e.path == path && e.action != "restore" && outcome(&e.outcome))
+    fn recently(&self, path: &Path, matching: impl Fn(&Entry) -> bool) -> bool {
+        self.recent.iter().any(|e| e.path == path && e.action != "restore" && matching(e))
     }
 
     /// Automatic runs leave alone what failed in the last 24 h. A manual run retries: the user
     /// may just have closed whatever held the file, and expects an answer either way.
     pub fn failed_recently(&self, path: &Path) -> bool {
-        self.trigger != Trigger::Manual && self.recently(path, |o| matches!(o, Outcome::Failed { .. }))
+        self.trigger != Trigger::Manual && self.recently(path, |e| matches!(e.outcome, Outcome::Failed { .. }))
     }
 }
 
@@ -149,13 +149,18 @@ fn execute(run: &mut Run, config: &ScanConfig, candidate: &Candidate, approved: 
         }
         Action::RunCommand { program, args } => run_cleaner(run, candidate, program, args),
         Action::GitWorktreeRemove { repo } => remove_worktree(run, config, candidate, repo, approved),
+        // Never on a verdict alone: a person decides for each directory.
+        Action::QuarantinePath if approved => quarantine_path(run, config, candidate),
+        Action::QuarantinePath => run.skip(candidate, "needs an explicit approval".into()),
         Action::Manual { hint } => run.skip(candidate, hint.clone()),
     }
 }
 
 fn run_cleaner(run: &mut Run, candidate: &Candidate, program: &str, args: &[String]) -> io::Result<()> {
     // A started run counts even if it failed or never reported back: the tool did its work or cannot.
-    if run.recently(&candidate.path, |o| matches!(o, Outcome::Pending | Outcome::Done | Outcome::Failed { .. })) {
+    // By label as well: Docker's cleaners share one path, the data disk they all work in.
+    let ran = |e: &Entry| e.label == candidate.label && matches!(e.outcome, Outcome::Pending | Outcome::Done | Outcome::Failed { .. });
+    if run.recently(&candidate.path, ran) {
         return run.skip(candidate, "this cleaner already ran in the last 24 h".into());
     }
     let Some(executable) = run.tool_path.as_deref().and_then(|path| tool::resolve_on(program, path)) else {
@@ -174,10 +179,15 @@ fn run_cleaner(run: &mut Run, candidate: &Candidate, program: &str, args: &[Stri
     let mut entry = run.entry(candidate, candidate.path.clone(), 0, Outcome::Pending);
     journal::append(run.state, &entry)?;
     entry.outcome = match tool::run(&executable, args, &run.state.root, tool::TIMEOUT) {
-        Ok(()) => Outcome::Done,
+        Ok(said) => {
+            // The tool's own figure is kept next to the measured one, never instead of it.
+            entry.note = Some(said).filter(|said| !said.is_empty()).map(|said| format!("{program}: {said}"));
+            Outcome::Done
+        }
         Err(error) => Outcome::Failed { error },
     };
-    // Measured rather than trusted: a prune frees only what nothing references.
+    // Measured rather than trusted: a prune frees only what nothing references, and what Docker
+    // frees stays inside its virtual disk.
     entry.bytes = before.saturating_sub(dir_size(&candidate.path));
     run.budget = run.budget.saturating_sub(entry.bytes);
     run.record(entry)
@@ -221,11 +231,28 @@ fn remove_worktree(run: &mut Run, config: &ScanConfig, candidate: &Candidate, re
     run.record(entry)
 }
 
+/// Moves the candidate's own directory into the quarantine as one item.
+fn quarantine_path(run: &mut Run, config: &ScanConfig, candidate: &Candidate) -> io::Result<()> {
+    // Everything slow happens before the recheck, so that the move follows it at once.
+    let bytes = dir_size(&candidate.path);
+    if bytes > run.budget {
+        return run.skip(candidate, OVER_BUDGET.into());
+    }
+    // Only `safe` passes: `review` here means a gate could not run, which no approval covers.
+    let (verdict, reason) = builds::recheck(&candidate.path, config);
+    if verdict != Verdict::Safe {
+        return run.skip(candidate, format!("no longer eligible: {reason}"));
+    }
+    // The recheck only passes names from a fixed ASCII list, so the conversion loses nothing.
+    let name = candidate.path.file_name().unwrap_or_default().to_string_lossy();
+    quarantine::move_into(run, candidate, candidate.path.clone(), &name, bytes)
+}
+
 fn action_name(action: &Action) -> &'static str {
     match action {
         Action::RunCommand { .. } => "run_tool_cleaner",
         Action::GitWorktreeRemove { .. } => "git_worktree_remove",
-        Action::QuarantineStaleChildren { .. } => "quarantine",
+        Action::QuarantineStaleChildren { .. } | Action::QuarantinePath => "quarantine",
         Action::Manual { .. } => "manual",
     }
 }
@@ -236,6 +263,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use sweep_core::Kind;
+    use sweep_core::sessions::Liveness;
 
     use super::*;
 
@@ -584,6 +612,253 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    /// Moves the modification time of `path`, and of everything below it, `age` into the past.
+    fn backdate(path: &Path, age: Duration) {
+        if path.is_dir() {
+            fs::read_dir(path).unwrap().for_each(|entry| backdate(&entry.unwrap().path(), age));
+        }
+        let mut options = fs::OpenOptions::new();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_FLAG_BACKUP_SEMANTICS: Windows refuses to open a directory without it.
+            options.write(true).custom_flags(0x0200_0000);
+        }
+        #[cfg(not(windows))]
+        options.read(true);
+        options.open(path).unwrap().set_modified(std::time::SystemTime::now() - age).unwrap();
+    }
+
+    /// Every entry below `dir` with its content, to compare a directory across a round trip.
+    fn tree(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+        fn walk(dir: &Path, base: &Path, into: &mut Vec<(PathBuf, Option<Vec<u8>>)>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                let content = if path.is_dir() { None } else { Some(fs::read(&path).unwrap()) };
+                into.push((path.strip_prefix(base).unwrap().to_path_buf(), content));
+                if path.is_dir() {
+                    walk(&path, base, into);
+                }
+            }
+        }
+        let mut found = Vec::new();
+        walk(dir, dir, &mut found);
+        found.sort();
+        found
+    }
+
+    /// A committed repository under `root` whose ignored `node_modules` was last written two days
+    /// ago, with the candidate the scan reports for it. `root` is the only repository root and
+    /// its empty home has no session registry, so the developer's own sessions cannot interfere.
+    fn stale_build(root: &Path) -> (ScanConfig, Candidate) {
+        let repo = root.join("repo");
+        fs::create_dir_all(repo.join("node_modules/pkg/lib")).unwrap();
+        fs::write(repo.join(".gitignore"), "node_modules/\n").unwrap();
+        fs::write(repo.join("package.json"), "{}").unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+        fs::write(repo.join("node_modules/pkg/index.js"), b"module.exports = 1;\n").unwrap();
+        fs::write(repo.join("node_modules/pkg/lib/data.bin"), [7u8; 300]).unwrap();
+        backdate(&repo.join("node_modules"), Duration::from_secs(2 * 86_400));
+        let config = ScanConfig { home: root.join("home"), repo_roots: vec![root.to_path_buf()], build_min_age: Duration::ZERO, ..config() };
+        let mut found = builds::scan(&config, &Liveness::capture(&config.home));
+        assert_eq!(found.len(), 1, "{found:?}");
+        (config, found.remove(0))
+    }
+
+    #[test]
+    fn an_approved_build_artifact_is_quarantined_whole_and_restored_identical() {
+        let root = scratch("build-flow");
+        let state = State { root: root.join("state") };
+        let (config, c) = stale_build(&root);
+        assert_eq!((c.verdict, &c.action, c.label.as_str()), (Verdict::Review, &Action::QuarantinePath, "node_modules (repo)"));
+        let before = tree(&c.path);
+
+        // Not named, or named by a fragment of its label: never moved.
+        for approve in [Vec::new(), approve("node_modules")] {
+            assert!(plan(std::slice::from_ref(&c), &approve).is_empty());
+            let (_, entries) = apply(&state, &config, &[&c], Trigger::Manual, &approve).unwrap();
+            assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason } if reason == "verdict is not safe"));
+            assert_eq!(tree(&c.path), before);
+        }
+        assert!(!state.quarantine_dir().exists());
+
+        let (run_id, entries) = apply(&state, &config, &[&c], Trigger::Manual, &approve("NODE_MODULES (REPO)")).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!((&entries[0].outcome, entries[0].bytes, entries[0].action.as_str()), (&Outcome::Done, c.bytes, "quarantine"));
+        let held = entries[0].quarantined_at.clone().unwrap();
+        assert!(held.starts_with(state.quarantine_dir().join(&run_id)));
+        assert!(!c.path.exists());
+        assert_eq!(tree(&held), before);
+        // Write-ahead: the intent comes first and names both ends of the rename.
+        let moves: Vec<Entry> = journal::read_all(&state).unwrap().into_iter().filter(|e| e.run_id == run_id).collect();
+        assert_eq!(moves.iter().map(|e| &e.outcome).collect::<Vec<_>>(), [&Outcome::Pending, &Outcome::Done]);
+        assert_eq!((&moves[0].path, moves[0].quarantined_at.as_ref()), (&c.path, Some(&held)));
+
+        let restored = quarantine::restore(&state, &run_id).unwrap();
+        assert_eq!(restored.iter().map(|e| &e.outcome).collect::<Vec<_>>(), [&Outcome::Restored]);
+        assert_eq!(tree(&c.path), before);
+        assert!(!held.exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn naming_the_label_of_a_keep_or_manual_candidate_moves_nothing() {
+        let root = scratch("build-label");
+        let state = State { root: root.join("state") };
+        let (config, c) = stale_build(&root);
+        let kept = Candidate { verdict: Verdict::Keep, ..c.clone() };
+        let manual = Candidate { action: Action::Manual { hint: "by hand".into() }, ..c.clone() };
+        // No rule reports this one; even so, a verdict alone must never move a directory.
+        let safe = Candidate { verdict: Verdict::Safe, ..c.clone() };
+        assert!(plan(&[kept.clone(), manual.clone()], &approve(&c.label)).is_empty());
+        for (candidate, approve) in [(&kept, approve(&c.label)), (&manual, approve(&c.label)), (&safe, Vec::new()), (&safe, approve(&c.label))] {
+            let (_, entries) = apply(&state, &config, &[candidate], Trigger::Manual, &approve).unwrap();
+            assert!(matches!(entries[0].outcome, Outcome::Skipped { .. }), "{:?}", entries[0]);
+            assert!(c.path.join("pkg/index.js").exists());
+        }
+        assert!(!state.quarantine_dir().exists());
+        assert!(journal::read_all(&state).unwrap().iter().all(|e| e.outcome != Outcome::Pending));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_build_artifact_is_rechecked_and_budgeted_before_it_moves() {
+        let root = scratch("build-recheck");
+        let state = State { root: root.join("state") };
+        let (config, c) = stale_build(&root);
+        let approved = approve(&c.label);
+        let before = tree(&c.path);
+
+        let mut lock = state.lock().unwrap();
+        let (_, entries) = apply_locked(&mut lock, &state, &config, &[&c], Trigger::Manual, &approved, c.bytes - 1).unwrap();
+        assert_eq!(entries[0].outcome, Outcome::Skipped { reason: OVER_BUDGET.into() });
+        drop(lock);
+
+        // A session opened in the repository after the scan: the approval no longer holds.
+        let sessions = config.home.join(".claude/sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        let session = serde_json::json!({ "pid": std::process::id(), "cwd": root.join("repo") });
+        fs::write(sessions.join("1.json"), session.to_string()).unwrap();
+        let (_, entries) = apply(&state, &config, &[&c], Trigger::Manual, &approved).unwrap();
+        assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason } if reason.starts_with("no longer eligible: Repository in use")), "{:?}", entries[0]);
+        // A registry that cannot be read is a `review`, which is not a pass either.
+        fs::write(sessions.join("1.json"), "{").unwrap();
+        let (_, entries) = apply(&state, &config, &[&c], Trigger::Manual, &approved).unwrap();
+        assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason } if reason.contains("session registry")), "{:?}", entries[0]);
+        fs::remove_dir_all(config.home.join(".claude")).unwrap();
+
+        // Git stopped ignoring it.
+        fs::write(root.join("repo/.gitignore"), "").unwrap();
+        let (_, entries) = apply(&state, &config, &[&c], Trigger::Manual, &approved).unwrap();
+        assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason } if reason.contains("ignored")), "{:?}", entries[0]);
+
+        assert_eq!(tree(&c.path), before);
+        assert!(!state.quarantine_dir().exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_build_artifact_that_cannot_be_renamed_stays_in_place() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let root = scratch("build-locked");
+        let state = State { root: root.join("state") };
+        let (config, c) = stale_build(&root);
+        let before = tree(&c.path);
+        // Opened without sharing: Windows refuses to rename a directory holding such a file.
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(c.path.join("pkg/index.js")).unwrap();
+
+        let (run_id, entries) = apply(&state, &config, &[&c], Trigger::Manual, &approve(&c.label)).unwrap();
+        assert!(matches!(entries[0].outcome, Outcome::Failed { .. }), "{:?}", entries[0]);
+        assert_eq!((entries[0].bytes, &entries[0].quarantined_at), (0, &None));
+        // The intent was journaled, so the failure is on record next to it.
+        assert_eq!(journal::read_all(&state).unwrap().len(), 2);
+        assert!(quarantine::restore(&state, &run_id).unwrap().is_empty());
+        drop(held);
+        assert_eq!(tree(&c.path), before);
+
+        let (_, entries) = apply(&state, &config, &[&c], Trigger::Manual, &approve(&c.label)).unwrap();
+        assert_eq!(entries[0].outcome, Outcome::Done);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn restore_says_so_when_the_repository_is_gone() {
+        let root = scratch("build-orphan");
+        let state = State { root: root.join("state") };
+        let (config, c) = stale_build(&root);
+        let (run_id, entries) = apply(&state, &config, &[&c], Trigger::Manual, &approve(&c.label)).unwrap();
+        let held = entries[0].quarantined_at.clone().unwrap();
+        fs::remove_dir_all(root.join("repo")).unwrap();
+
+        let restored = quarantine::restore(&state, &run_id).unwrap();
+        assert!(matches!(&restored[0].outcome, Outcome::Failed { error } if error.contains("no longer exists")), "{:?}", restored[0]);
+        assert!(held.join("pkg/index.js").exists());
+        assert!(!root.join("repo").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn purge_run_deletes_that_run_and_nothing_else() {
+        let root = scratch("purge-run");
+        let state = State { root: root.join("state") };
+        let item = |run: &str| state.quarantine_dir().join(run).join("0-node_modules/pkg/data.bin");
+        for run in ["1000", "2000"] {
+            fs::create_dir_all(item(run).parent().unwrap()).unwrap();
+            fs::write(item(run), [0u8; 10]).unwrap();
+        }
+        fs::write(state.root.join("outside.txt"), b"x").unwrap();
+
+        // Only a run id may name the folder handed to a recursive delete.
+        for not_an_id in ["", "..", "../outside.txt", "1000/..", "1000\\..", "-1", "abc", " 1000"] {
+            let error = quarantine::purge_run(&state, not_an_id, Trigger::Manual).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{not_an_id:?}");
+        }
+        assert_eq!(quarantine::purge_run(&state, "3000", Trigger::Manual).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert!(journal::read_all(&state).unwrap().is_empty());
+
+        let purged = quarantine::purge_run(&state, "1000", Trigger::Manual).unwrap();
+        assert_eq!(purged.len(), 1);
+        assert_eq!((&purged[0].outcome, purged[0].bytes, purged[0].run_id.as_str()), (&Outcome::Purged, 10, "1000"));
+        assert!(!state.quarantine_dir().join("1000").exists());
+        assert!(item("2000").exists());
+        assert!(state.root.join("outside.txt").exists());
+        let journal = journal::read_all(&state).unwrap();
+        assert_eq!(journal.iter().map(|e| &e.outcome).collect::<Vec<_>>(), [&Outcome::Pending, &Outcome::Purged]);
+        assert!(journal.iter().all(|e| e.action == "purge" && e.path == state.quarantine_dir().join("1000")));
+
+        let lock = state.lock().unwrap();
+        assert!(quarantine::purge_run(&state, "2000", Trigger::Manual).is_err());
+        assert!(item("2000").exists());
+        drop(lock);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn purging_a_run_removes_the_junctions_inside_it_but_not_their_targets() {
+        let root = scratch("purge-junction");
+        let state = State { root: root.join("state") };
+        // Joined one name at a time: `mklink` reads a forward slash as the start of an option.
+        let (item, elsewhere) = (state.quarantine_dir().join("1000").join("0-node_modules"), root.join("elsewhere"));
+        fs::create_dir_all(&item).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::write(elsewhere.join("precious.txt"), b"data").unwrap();
+        // What a pnpm-style `node_modules` is full of. A junction needs no privilege, unlike a symlink.
+        let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(item.join("pkg")).arg(&elsewhere).output().unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        assert!(item.join("pkg/precious.txt").exists());
+
+        let purged = quarantine::purge_run(&state, "1000", Trigger::Manual).unwrap();
+        assert_eq!(purged[0].outcome, Outcome::Purged);
+        assert!(!state.quarantine_dir().join("1000").exists());
+        assert_eq!(fs::read(elsewhere.join("precious.txt")).unwrap(), b"data");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[cfg(windows)]
     #[test]
     fn a_cleaner_is_not_started_while_its_tool_runs() {
@@ -626,6 +901,46 @@ mod tests {
         wait_until(false);
         assert_eq!(clean(), Outcome::Done);
         assert!(marker.exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cleaners_sharing_a_path_each_run_once_and_journal_what_the_tool_said() {
+        let root = scratch("shared-path");
+        let state = State { root: root.join("state") };
+        let (bin, disk) = (root.join("bin"), root.join("disk"));
+        for dir in [&bin, &disk, &state.root] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(disk.join("data.vhdx"), [0u8; 64]).unwrap();
+        // A name no real tool has: the "cleaner" is a script of this test.
+        let program = format!("sweep-standin-shared-{}", std::process::id());
+        fs::write(bin.join(format!("{program}.cmd")), "@echo deleted: sha256:0\r\n@echo Total reclaimed space: 5GB\r\n").unwrap();
+        let cleaner = |label: &str| {
+            let action = Action::RunCommand { program: program.clone(), args: Vec::new() };
+            Candidate { kind: Kind::VirtualDisk, label: label.into(), action, ..candidate(disk.clone(), Verdict::Review) }
+        };
+        let clean = |c: &Candidate| {
+            let (recent, tool_path) = (journal::read_all(&state).unwrap(), Some(bin.clone().into_os_string()));
+            let mut run = Run { state: &state, id: "1".into(), trigger: Trigger::Manual, recent, entries: Vec::new(), budget: 0, tool_path };
+            run_cleaner(&mut run, c, &program, &[]).unwrap();
+            run.entries.remove(0)
+        };
+        let (images, cache) = (cleaner("images"), cleaner("build cache"));
+
+        // The file did not shrink: the tool's figure is a note, the measured one stays zero.
+        let done = clean(&images);
+        let said = format!("{program}: Total reclaimed space: 5GB");
+        assert_eq!((&done.outcome, done.bytes, done.note.as_deref()), (&Outcome::Done, 0, Some(said.as_str())));
+        // Same path, another label: its own cooldown.
+        assert_eq!(clean(&cache).outcome, Outcome::Done);
+        assert!(matches!(clean(&images).outcome, Outcome::Skipped { reason } if reason.contains("24 h")));
+
+        let journaled = journal::read_all(&state).unwrap();
+        let noted: Vec<&str> = journaled.iter().filter(|e| e.outcome == Outcome::Done).map(|e| e.label.as_str()).collect();
+        assert_eq!(noted, ["images", "build cache"]);
+        assert!(journaled.iter().filter(|e| e.outcome == Outcome::Done).all(|e| e.note.as_deref() == Some(said.as_str())));
         fs::remove_dir_all(&root).unwrap();
     }
 

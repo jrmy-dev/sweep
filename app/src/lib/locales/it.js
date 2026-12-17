@@ -60,6 +60,7 @@ export default {
   'candidates.result': '{done} completati · {skipped} saltati · {failed} non riusciti',
   'candidates.freed': '{size} liberati',
   'candidates.quarantined': '{size} spostati in quarantena',
+  'candidates.stillOnDisk': 'Gli elementi in quarantena occupano ancora spazio su disco finché non li elimini in Quarantena o non scadono.',
 
   'history.filter': 'Filtra per origine',
   'history.when': 'Quando',
@@ -91,7 +92,7 @@ export default {
   'status.quarantined': 'in quarantena',
   'status.pending': 'interrotto',
 
-  'quarantine.intro': 'Gli elementi in quarantena occupano ancora spazio su disco fino alla scadenza. Il ripristino li riporta dov’erano.',
+  'quarantine.intro': 'Gli elementi in quarantena occupano ancora spazio su disco finché non scadono o non li elimini qui. Il ripristino li riporta dov’erano.',
   'quarantine.moved': 'Spostato',
   'quarantine.items': 'Elementi',
   'quarantine.size': 'Dimensione',
@@ -99,6 +100,10 @@ export default {
   'quarantine.itemCount_one': '{count} elemento',
   'quarantine.itemCount_other': '{count} elementi',
   'quarantine.restore': 'Ripristina',
+  'quarantine.delete': 'Elimina ora',
+  'quarantine.confirmDelete': 'Conferma eliminazione',
+  'quarantine.confirmHint': 'Fai di nuovo clic per eliminare definitivamente questi elementi. L’operazione non è reversibile.',
+  'quarantine.deleted': 'Eliminazione definitiva: {size} liberati.',
   'quarantine.partial': 'Solo {count} elementi su {total} sono stati ripristinati. Gli altri sono nella cronologia.',
   'quarantine.contents': 'Contenuto',
   'quarantine.empty': 'La quarantena è vuota.',

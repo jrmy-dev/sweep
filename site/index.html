@@ -149,6 +149,7 @@
           <div class="prose block">
             <p>Gate 7 is stricter than an ordinary review. <code>git worktree remove</code> deletes ignored files, and they have no other copy and no undo. sweep never removes such a worktree itself, approved or not: it lists the files and the command to run once you have saved what you need. Ignored folders that a build or install recreates, such as <code>node_modules</code> or <code>target</code> at the top level, do not count.</p>
             <p>Caches follow a simpler rule. Only cleaners that drop unreferenced entries are safe: <code>uv cache prune</code> and <code>pnpm store prune</code>. Anything that wipes a whole cache, anything that takes hours to download again, and anything that may hold your own data is review, usually with a manual hint instead of an action.</p>
+            <p>Build output is review as well, and it can be approved. A git-ignored <code>node_modules</code>, <code>target</code> or <code>.venv</code> is listed when its repository had no git activity for 30 days and nobody is working in it. Once you approve its exact label, sweep checks again, immediately before acting, that it is still a plain directory, still ignored by git, untouched for 24 hours, in a repository that is still inactive, with no live session and no process sitting in it. Only then is it moved to quarantine, as one item. A check that cannot run leaves the folder in place.</p>
             <p>So three things can be safe today: the uv cache, the pnpm store, and an agent worktree that passes all ten gates. Everything else waits for a person.</p>
           </div>
         </div>
@@ -168,7 +169,7 @@
             <div><dt>Uncommitted work</dt><dd>Worktrees are removed with <code>git worktree remove</code>, without <code>--force</code>. If a file appeared since the last check, git refuses and sweep records the failure.</dd></div>
             <div><dt>Ignored files with no other copy</dt><dd>A worktree holding a <code>.env</code>, a local database or any other ignored file a build cannot recreate is left for you to remove by hand.</dd></div>
             <div><dt>Agent memory folders</dt><dd>Session history is measured and reported for review. Memory folders are skipped by name whatever their age, and sweep has no action that deletes transcripts.</dd></div>
-            <div><dt>Links and junctions</dt><dd>Symbolic links and reparse points are never moved to quarantine.</dd></div>
+            <div><dt>Links and junctions</dt><dd>Symbolic links and junctions are never followed, and never moved to quarantine on their own: a build folder that is itself a link is not a candidate. Links inside a folder that is moved go with it, untouched.</dd></div>
             <div><dt>Running processes</dt><dd><code>sweep ps</code> lists leftover agent processes and the memory they hold. There is no command that ends one.</dd></div>
             <div><dt>Anything, on an agent's request</dt><dd>The MCP tools and the session hook are read-only. An agent can see the scan; it cannot start a clean.</dd></div>
             <div><dt>Unknown locations</dt><dd>sweep reports a fixed list of known tool locations and the repositories it finds. It does not hunt for large files across the drive.</dd></div>
@@ -277,7 +278,7 @@
           </div>
           <div>
             <h3>How do I clean a review item?</h3>
-            <p>Run <code>sweep clean</code> without <code>--apply</code>: the dry run ends with the review items that can be approved, each with its flag, for example <code>--approve "npm cache"</code>. The label has to match exactly; a fragment matches nothing. Items that only carry a manual hint cannot be approved, and neither can a worktree holding ignored files that a build cannot recreate: sweep tells you what to check and leaves the removal to you.</p>
+            <p>Run <code>sweep clean</code> without <code>--apply</code>: the dry run ends with the review items that can be approved, each with its flag, for example <code>--approve "npm cache"</code> or <code>--approve "node_modules (web-app)"</code>. In the app, tick the row. The label has to match exactly; a fragment matches nothing. Items that only carry a manual hint cannot be approved, and neither can a worktree holding ignored files that a build cannot recreate: sweep tells you what to check and leaves the removal to you.</p>
           </div>
           <div>
             <h3>What about RAM?</h3>
@@ -289,7 +290,7 @@
           </div>
           <div>
             <h3>Why did the disk not get any emptier after a quarantine?</h3>
-            <p>A quarantine is a rename on the same volume. Space is only released when the quarantine is purged, after the retention period or with <code>sweep purge</code>. The output keeps "quarantined" and "freed" as separate numbers for that reason.</p>
+            <p>A quarantine is a rename on the same volume. Space is only released when the quarantine is purged: after the retention period, with <code>sweep purge</code>, or for one run at once with <code>sweep purge --run</code> or Delete now in the app. The output keeps "quarantined" and "freed" as separate numbers for that reason. Files that are hard-linked elsewhere, as pnpm does from its store into <code>node_modules</code>, only release their space once the last link is gone.</p>
           </div>
           <div>
             <h3>Which agents and platforms are covered?</h3>

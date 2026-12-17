@@ -27,6 +27,7 @@ export const api = {
   saveConfig: (config) => call('save_config', { config }),
   clean: (safe, approve) => call('clean', { safe, approve }),
   restore: (runId) => call('restore', { runId }),
+  purgeRun: (runId) => call('purge_run', { runId }),
   autostart: () => call('autostart'),
   setAutostart: (enabled) => call('set_autostart', { enabled }),
 };

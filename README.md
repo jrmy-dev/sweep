@@ -58,6 +58,25 @@ Gate 7 is stricter than an ordinary review. `git worktree remove` deletes ignore
 
 Ignored directories that a build or install recreates (`node_modules`, `target`, `dist`, `build`, `.venv` and similar, at the top level of the worktree) do not count against gate 7.
 
+### Build output gates
+
+Git-ignored build and dependency folders (`node_modules`, `.next`, `.turbo`, `target`, `.venv`, `__pycache__`, `.gradle`, `build`, .NET `bin` and `obj`, and similar) are looked for in each repository's root and its direct sub-folders, next to the project file that explains them (`package.json`, `Cargo.toml`, `pyproject.toml`, ...). `dist` is left out because it is sometimes committed. Such a folder is always `review`, never `safe`: sweep moves one only when you approved its exact label, and then moves it to the quarantine as a single item.
+
+| # | Gate |
+| --- | --- |
+| 1 | It is a plain directory, not a link or a junction |
+| 2 | It is a build or dependency folder of a project in a repository found under the repository roots; sub-folders with their own `.git` (submodules, nested repositories, worktrees) are not looked into |
+| 3 | Nothing inside it was modified in the last 24 hours, since a build may be running |
+| 4 | Git reports it as ignored; a folder holding a file added with `git add -f` is not |
+| 5 | The repository had no commit and no change to its `HEAD` or index for 30 days |
+| 6 | No live Claude Code session runs in the repository or in a folder containing it, and no running process has its working directory inside it |
+
+Gates 1, 2 and 4 to 6 decide whether the folder is listed at all. All six run immediately before the move, and only a clean pass lets it happen: a gate that trips, or that cannot run (git fails, the session registry or the process list cannot be read), leaves the folder in place and journals the reason.
+
+The move is a rename. It fails, is journaled as failed and leaves the folder where it was when a file inside is held open or when the repository is not on the same volume as the state directory. `sweep undo <run-id>` puts the folder back as it was; if its repository has been deleted in the meantime, the folder stays in quarantine and the failure says so.
+
+Moving a folder to quarantine frees nothing by itself: the space is released when the run is purged, at the end of `quarantine_days` or at once with `sweep purge --run <run-id>`. The size shown is the folder's apparent size. Files that are hard-linked elsewhere, as pnpm does from its store into `node_modules`, release their space only once the last link is gone, for example after `pnpm store prune`.
+
 ### What is detected
 
 | Group | Items | Verdict |
@@ -65,14 +84,15 @@ Ignored directories that a build or install recreates (`node_modules`, `target`,
 | Caches with a pruning cleaner | uv cache, pnpm store | `safe`, through `uv cache prune` and `pnpm store prune` |
 | Caches with a full-wipe cleaner | npm cache, pip cache | `review`, approvable (a full wipe can break a running install) |
 | Other tool caches | Gradle, Cargo registry, JetBrains, Playwright and Puppeteer browsers, Hugging Face and Ollama models, Bun, NuGet, Go build cache, Android emulator and system images | `review`, manual hint only |
-| Virtual disks | Docker data disk | `review`, by hand only: sweep never runs `docker system prune` for you |
+| Docker | Unused images, build cache | `review`, approvable, through `docker image prune --all` and `docker builder prune`, always on Docker Desktop's own engine. Containers and volumes are never touched, and sweep never runs `docker system prune`. Only listed while Docker is running; the space stays inside the data disk until that disk is compacted |
+| Virtual disks | Docker data disk | `review`, by hand only: compacting needs an administrator terminal and sweep never asks for elevation, so the hint gives the `diskpart` steps |
 | Virtual disks | WSL distribution disks | `review`, manual hint only |
 | Agent data | Claude Code session history and regenerable data folders, Codex session history, claude-mem database | `review`, manual hint only; memory folders are never counted |
 | Editor state | VS Code and Cursor workspace storage untouched for 30 days | `review`, manual hint only |
 | Temp | Temp entries older than `temp_min_age_days` | `review`, approvable (moved to quarantine) |
 | Temp | Crash dumps | `review`, manual hint only |
 | Worktrees | Linked worktrees of repositories found under the repository roots | by the gates above |
-| Build output | Git-ignored build and dependency folders in repositories with no git activity for 30 days and no live session | `review`, manual hint only |
+| Build output | Git-ignored build and dependency folders in repositories with no git activity for 30 days, no live session and no process working in them | `review`, approvable (moved to quarantine as one item, by the gates above) |
 
 Repositories are searched one level deep in `Documents\Github`, `source\repos`, `code`, `dev` and `projects` under your home directory, plus any folder listed in `SWEEP_REPO_ROOTS` (semicolon-separated).
 
@@ -85,6 +105,7 @@ Repositories are searched one level deep in `Documents\Github`, `source\repos`, 
 | `sweep history [--json] [-l, --limit <N>]` | Shows the journal, manual and automatic runs alike. Default limit 50. |
 | `sweep undo <RUN_ID>` | Puts back everything a run moved to quarantine. |
 | `sweep purge [--days <N>]` | Permanently deletes quarantined items older than N days (default: `quarantine_days`). This is what frees their space. |
+| `sweep purge --run <RUN_ID>` | Permanently deletes one quarantine run now, whatever its age. Cannot be combined with `--days`. |
 | `sweep ps [--json]` | Lists agent processes whose launcher is gone, with the memory they hold. Read-only. |
 | `sweep daemon [--once]` | Background loop in a console: scans on an interval, cleans opted-in safe items if `auto_clean` is on, expires the quarantine. |
 | `sweep mcp` | Serves read-only tools to an AI agent over MCP (stdio). See [Agent integration](#agent-integration). |
@@ -92,7 +113,7 @@ Repositories are searched one level deep in `Documents\Github`, `source\repos`, 
 | `sweep install` | Prints the commands that register the MCP server and the session hook. Changes nothing. |
 | `sweep config` | Prints the path of the settings file and the settings in use. |
 
-`--approve` takes the whole label exactly as the scan prints it, case-insensitively: `--approve "npm cache"`. A fragment matches nothing. The dry run ends with the list of review candidates that can be approved, each with the flag to copy. `keep` candidates and candidates with only a manual hint are never included, whatever is passed.
+`--approve` takes the whole label exactly as the scan prints it, case-insensitively: `--approve "npm cache"`. A build folder is labelled with its name and its project, as in `--approve "node_modules (web-app)"` or `--approve "target (mono/api)"`; when two candidates would share a label, the path is appended to both. A fragment matches nothing. The dry run ends with the list of review candidates that can be approved, each with the flag to copy. `keep` candidates and candidates with only a manual hint are never included, whatever is passed.
 
 ## Desktop app
 
@@ -101,6 +122,7 @@ The desktop app shows the same scan, the journal, the quarantine and the setting
 - **Tray.** Closing the window leaves the app in the tray. Left-click the icon to reopen the window; the menu has Open and Quit. Only one instance runs: starting the app again brings up the existing window.
 - **Background loop.** While the app runs, it scans every `scan_interval_minutes`, cleans opted-in safe items if automatic cleaning is on, and expires the quarantine. No console window is opened. `sweep daemon` is the console equivalent; run one or the other, since they share a lock.
 - **Start with Windows.** A switch in Settings adds a per-user value named `Sweep` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. At sign-in the app then starts with `--background`: in the tray, with no window. Turning the switch off removes the value. No elevation is needed.
+- **Quarantine.** The Quarantine screen lists every run with what it holds and when it expires. Restore puts a run back; Delete now permanently deletes it and frees its space at once, after a second click on the same button.
 - **Low disk space.** There is no pop-up notification. When free space on the volume holding your user profile is under `alert_free_gb`, the tray tooltip says so and the free-space figure in the app sidebar is highlighted.
 - **Languages.** The interface ships in English, French, Spanish, German, Portuguese, Italian, Japanese and Simplified Chinese. The language is picked from the system's preferred languages at launch and can be changed in Settings. Verdict reasons and hints come from the engine and are in English.
 
@@ -175,13 +197,14 @@ Cache locations follow the tools' own overrides where they exist (`UV_CACHE_DIR`
 ## Safety model
 
 - **No direct deletion of your files.** An item is reclaimed in one of three ways: the owning tool's own cleaner (for example `uv cache prune`), `git worktree remove` without `--force`, or a move into the quarantine. Many candidates have no action at all, only a hint telling you how to do it yourself.
-- **Quarantine is reversible, until it is purged.** Quarantined items stay on disk and can be restored with `sweep undo <run-id>` for `quarantine_days`. The background loop purges runs past that age whether or not `auto_clean` is on. Purging is the only permanent deletion sweep performs on your files.
+- **Quarantine is reversible, until it is purged.** Quarantined items stay on disk and can be restored with `sweep undo <run-id>` for `quarantine_days`. The background loop purges runs past that age whether or not `auto_clean` is on. Purging is the only permanent deletion sweep performs on your files. You can purge one run earlier yourself, with `sweep purge --run <run-id>` or Delete now in the app.
 - **Early release needs automatic cleaning.** Only with `auto_clean` on, if free space on the quarantine's volume drops under `force_free_gb`, the background loop purges the oldest runs early, one at a time and only until the threshold is met. Runs younger than one hour are never purged this way.
 - **Not everything can be undone.** A tool cleaner's work is not restorable (the cache refills on demand). A removed worktree is not restorable either: its branch is left in place, and the branch and commit are recorded in the journal so it can be recreated.
 - **Everything is journaled, before and after.** Each action is appended to the journal and synced to disk as an intent before the disk is touched, then again with its result. Skips and failures are recorded with their reason.
 - **Automatic cleaning is off by default and opt-in per rule.** It only ever takes `safe` items of the rules you listed, and worktree removals and quarantine moves are capped per pass.
-- **Approvals are exact.** `--approve` needs the whole label of a `review` candidate that has an action. For a worktree, the approval covers the `review` verdict you saw: if the recheck before removal finds it has turned `keep`, it is spared.
+- **Approvals are exact.** `--approve` needs the whole label of a `review` candidate that has an action. For a worktree, the approval covers the `review` verdict you saw: if the recheck before removal finds it has turned `keep`, it is spared. For a build folder the approval holds only while every gate still passes at the moment of the move, and a gate that cannot run counts as tripped.
 - **Cleaners run defensively.** A tool's cleaner is resolved on absolute `PATH` entries only, skipped while that tool or one of its launchers is running, run at most once per 24 hours, and killed after 10 minutes.
+- **Links are not followed.** A link or junction is never measured through, and never moved on its own: a build folder that is itself one is not a candidate. Links inside a folder that is moved go with it, untouched.
 - **One run at a time.** A lock file prevents the background loop and a manual run from acting on the same items.
 - **Agents can look, not clean.** The MCP tools and the session hook are read-only.
 - **Processes are only listed.** `sweep ps` never ends a process.
