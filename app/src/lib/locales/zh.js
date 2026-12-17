@@ -82,6 +82,7 @@ export default {
   'action.git_worktree_remove': '移除工作树',
   'action.quarantine': '隔离',
   'action.purge': '彻底删除',
+  'action.compact_disk': '压缩磁盘',
   'action.restore': '恢复',
   'action.manual': '手动',
 

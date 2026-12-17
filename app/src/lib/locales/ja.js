@@ -82,6 +82,7 @@ export default {
   'action.git_worktree_remove': 'ワークツリー削除',
   'action.quarantine': '隔離',
   'action.purge': '完全削除',
+  'action.compact_disk': 'ディスクの圧縮',
   'action.restore': '復元',
   'action.manual': '手動',
 

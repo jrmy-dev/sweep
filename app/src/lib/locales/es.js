@@ -82,6 +82,7 @@ export default {
   'action.git_worktree_remove': 'Quitar worktree',
   'action.quarantine': 'Cuarentena',
   'action.purge': 'Purga',
+  'action.compact_disk': 'Compactar disco',
   'action.restore': 'Restauración',
   'action.manual': 'Manual',
 

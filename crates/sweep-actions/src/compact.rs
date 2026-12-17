@@ -95,7 +95,8 @@ const UNSAFE_PATH: &str = "the path of the disk holds characters that cannot be 
 /// script file on purpose, since a file that an unelevated program can rewrite must never decide
 /// what an administrator runs. `None` for a path that would need quoting tricks to get through.
 fn command_line(file: &Path, consumer: &Path) -> Option<String> {
-    let plain = |text: &str| text.chars().all(|c| c.is_ascii_alphanumeric() || " \\:._-".contains(c));
+    // `~` is for the short form of a folder name (`RUNNER~1`); it means nothing to `cmd` on its own.
+    let plain = |text: &str| text.chars().all(|c| c.is_ascii_alphanumeric() || " \\:._-~".contains(c));
     let (file, consumer) = (file.to_str().filter(|f| plain(f))?, consumer.to_str().filter(|c| plain(c))?);
     // A detached disk compacts as it is: nothing is attached, so nothing can be left attached.
     Some(format!(r#"/d /s /c "(echo select vdisk file="{file}"&echo compact vdisk)|"{consumer}"""#))
@@ -148,7 +149,11 @@ pub(crate) fn compact(run: &mut Run, config: &ScanConfig, candidate: &Candidate,
 
     // Measured rather than trusted: how much comes back depends on what Docker discarded inside.
     entry.bytes = before.saturating_sub(size(&file));
-    entry.note = restarted.err().map(|e| format!("Docker Desktop did not start again, start it by hand: {e}"));
+    // diskpart fed through a pipe does not reliably report a failure: an unchanged file says more.
+    let unchanged = (compacted.is_ok() && entry.bytes == 0)
+        .then(|| "the file did not shrink: nothing was left to hand back, or diskpart could not compact it".to_owned());
+    let not_restarted = restarted.err().map(|e| format!("Docker Desktop did not start again, start it by hand: {e}"));
+    entry.note = Some([unchanged, not_restarted].into_iter().flatten().collect::<Vec<_>>().join("; ")).filter(|note| !note.is_empty());
     entry.outcome = match compacted {
         Ok(()) => Outcome::Done,
         Err(error) => Outcome::Failed { error },
@@ -300,6 +305,13 @@ mod tests {
         assert_eq!(fx.compact(&host).outcome, Outcome::Done);
         assert_eq!(*host.steps.borrow(), ["wait", "compact"]);
 
+        // An exit code of zero with a file that did not change is not reported as a gain.
+        let fx = Fixture::new("unchanged");
+        fs::write(docker::data_disk(&fx.config).1, [0u8; 400]).unwrap();
+        let done = fx.compact(&Fake::working());
+        assert_eq!((&done.outcome, done.bytes), (&Outcome::Done, 0));
+        assert!(done.note.as_deref().is_some_and(|note| note.contains("did not shrink")), "{:?}", done.note);
+
         let fx = Fixture::new("no-restart");
         let done = fx.compact(&Fake { starts: false, ..Fake::working() });
         // The compaction itself worked: the result says so, and the note says what is left to do.
@@ -334,6 +346,7 @@ mod tests {
             line.as_deref(),
             Some(r#"/d /s /c "(echo select vdisk file="C:\Users\some one\AppData\Local\Docker\wsl\disk\docker_data.vhdx"&echo compact vdisk)|"C:\Windows\System32\diskpart.exe"""#)
         );
+        assert!(command_line(Path::new(r"C:\Users\RUNNER~1\AppData\Local\Docker\wsl\disk\docker_data.vhdx"), Path::new("diskpart.exe")).is_some());
         for hostile in [r#"C:\a"&calc&".vhdx"#, r"C:\a&b\d.vhdx", r"C:\%TEMP%\d.vhdx", r"C:\a)b\d.vhdx", r"C:\a^b\d.vhdx", "C:\\a\nb\\d.vhdx", r"C:\é\d.vhdx", r"C:\a|b\d.vhdx"] {
             assert_eq!(command_line(Path::new(hostile), Path::new("diskpart.exe")), None, "{hostile}");
             assert_eq!(command_line(Path::new(r"C:\d.vhdx"), Path::new(hostile)), None, "{hostile}");
