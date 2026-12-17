@@ -1,0 +1,30 @@
+[package]
+name = "sweep-app"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+authors = ["Jérémy (jrmy-dev) <contact@byjrmy.dev>"]
+repository = "https://github.com/jrmy-dev/sweep"
+
+# Kept out of the root workspace: the desktop shell pulls in a large dependency tree
+# that the core crates and their tests should not have to build.
+[workspace]
+
+[lib]
+name = "sweep_app_lib"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+sweep-actions = { path = "../../crates/sweep-actions" }
+sweep-core = { path = "../../crates/sweep-core" }
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-single-instance = "2.5.5"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+opt-level = "s"

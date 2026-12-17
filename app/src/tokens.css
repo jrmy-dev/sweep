@@ -1,0 +1,198 @@
+:root {
+  color-scheme: light dark;
+
+  --bg-0: light-dark(#fcfcfb, #111110);
+  --bg-1: light-dark(#f5f5f3, #191918);
+  --bg-2: light-dark(#ececE9, #222221);
+  --text-1: light-dark(#1a1a18, #ededea);
+  --text-2: light-dark(#5c5c57, #a3a39d);
+  --text-3: light-dark(#676762, #8a8a84);
+  --border-1: light-dark(#e4e4e0, #2a2a28);
+  --border-2: light-dark(#d0d0cb, #3a3a37);
+  /* Form controls need 3:1 against the page to be perceivable; panel borders do not. */
+  --border-control: light-dark(#8f8f89, #5e5e5a);
+  --accent: light-dark(#0a66d8, #6aa8ff);
+  --on-accent: light-dark(#ffffff, #0b1626);
+  --safe: var(--accent);
+  --review: light-dark(#946000, #f0b429);
+  --keep: var(--text-3);
+  --danger: light-dark(#b4144a, #ff7b63);
+
+  --font-sans: 'Geist Variable', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'Geist Mono Variable', 'Cascadia Mono', Consolas, monospace;
+
+  --r-badge: 4px;
+  --r-control: 6px;
+  --r-panel: 10px;
+  --row: 32px;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg-0);
+  color: var(--text-1);
+  font: 400 13px/20px var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  overflow: hidden;
+}
+
+h1,
+h2,
+p {
+  margin: 0;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.muted {
+  color: var(--text-2);
+}
+
+.col-head {
+  font: 500 11px/16px var(--font-sans);
+  letter-spacing: 0.02em;
+  color: var(--text-3);
+}
+
+.btn {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-control);
+  background: var(--bg-0);
+  font-weight: 550;
+  white-space: nowrap;
+  flex: none;
+  cursor: default;
+  transition: background 120ms var(--ease);
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+.btn:hover {
+  background: var(--bg-2);
+}
+
+.btn.primary {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--on-accent);
+}
+
+.btn.primary:hover {
+  filter: brightness(1.08);
+}
+
+.btn.quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-2);
+}
+
+.btn.quiet:hover {
+  background: var(--bg-2);
+  color: var(--text-1);
+}
+
+/* Pulls a quiet button's label, not its hover box, onto the content edge. */
+.btn.quiet.edge {
+  margin-right: -10px;
+}
+
+input[type='number'],
+select {
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border-control);
+  border-radius: var(--r-control);
+  background: var(--bg-0);
+}
+
+input[type='checkbox'] {
+  appearance: none;
+  display: grid;
+  place-content: center;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  border: 1px solid var(--border-control);
+  border-radius: 4px;
+  background: var(--bg-0);
+  transition: background 120ms var(--ease);
+}
+
+input[type='checkbox']:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+input[type='checkbox']:checked::after {
+  content: '';
+  width: 4px;
+  height: 8px;
+  margin-top: -2px;
+  border: solid var(--on-accent);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+
+input[type='checkbox']:disabled {
+  opacity: 0.45;
+}
+
+/* Loading text only shows once a request is slow, so cached answers do not flash it. */
+.pending {
+  animation: appear 1ms 400ms backwards;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+.empty {
+  padding: 16px 0;
+  border-top: 1px solid var(--border-1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}

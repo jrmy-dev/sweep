@@ -1,0 +1,204 @@
+<script>
+  import { api } from '../lib/api.js';
+  import { languages, locale, setLocale, t } from '../lib/i18n.svelte.js';
+
+  // `undefined` while the request is pending, `null` once it failed (the banner says why).
+  let config = $state();
+  let saving = $state(false);
+  let saved = $state(false);
+  api.config().then((c) => (config = c), () => (config = null));
+
+  // Applied at once rather than on save: it is a system setting, not part of the config file.
+  let startup = $state(false);
+  let startupBusy = $state(true);
+  api
+    .autostart()
+    .then((on) => (startup = on), () => {})
+    .finally(() => (startupBusy = false));
+
+  // `min` mirrors the floors the backend clamps to, so the form refuses what would be rewritten anyway.
+  const fields = [
+    { key: 'alert_free_gb', label: 'settings.alert', unit: 'unit.gbFree', hint: 'settings.alertHint', min: 0 },
+    { key: 'force_free_gb', label: 'settings.force', unit: 'unit.gbFree', hint: 'settings.forceHint', min: 0 },
+    { key: 'quarantine_days', label: 'settings.keep', unit: 'unit.days', hint: 'settings.keepHint', min: 1 },
+    { key: 'scan_interval_minutes', label: 'settings.scan', unit: 'unit.minutes', hint: '', min: 5 },
+    { key: 'worktree_min_age_days', label: 'settings.worktrees', unit: 'unit.days', hint: 'settings.worktreesHint', min: 1 },
+    { key: 'transcript_min_age_days', label: 'settings.transcripts', unit: 'unit.days', hint: 'settings.transcriptsHint', min: 1 },
+  ];
+
+  // Only rules whose cleaner removes nothing that is still referenced can run without a person.
+  // `name` is the identifier the backend matches on, so it is never translated.
+  const rules = [
+    { name: 'uv cache', how: 'rule.uv' },
+    { name: 'pnpm store', how: 'rule.pnpm' },
+    { name: 'Agent worktrees', how: 'rule.worktrees' },
+  ];
+
+  function toggleRule(name) {
+    const on = config.auto_clean_rules.includes(name);
+    config.auto_clean_rules = on ? config.auto_clean_rules.filter((r) => r !== name) : [...config.auto_clean_rules, name];
+  }
+
+  async function setStartup(event) {
+    const box = event.currentTarget;
+    startupBusy = true;
+    try {
+      startup = await api.setAutostart(box.checked);
+    } catch {
+      // Reported by the api layer.
+    } finally {
+      // The box must show what the system holds, not what was clicked.
+      box.checked = startup;
+      startupBusy = false;
+    }
+  }
+
+  async function save() {
+    saving = true;
+    try {
+      // The backend answers with the values it kept, which may differ from what was typed.
+      config = await api.saveConfig($state.snapshot(config));
+      saved = true;
+      setTimeout(() => (saved = false), 1600);
+    } catch {
+      // Reported by the api layer; the form keeps what was typed.
+    } finally {
+      saving = false;
+    }
+  }
+</script>
+
+<h1>{t('nav.settings')}</h1>
+
+{#if config}
+  <form onsubmit={(e) => (e.preventDefault(), save())}>
+    <div class="field">
+      <label for="startup">{t('settings.startup')}</label>
+      <div>
+        <span class="control"><input id="startup" type="checkbox" checked={startup} disabled={startupBusy} onchange={setStartup} /></span>
+        <p class="muted">{t('settings.startupHint')}</p>
+      </div>
+    </div>
+    <div class="field">
+      <label for="auto">{t('settings.auto')}</label>
+      <div>
+        <span class="control"><input id="auto" type="checkbox" bind:checked={config.auto_clean} /></span>
+        <p class="muted">{t('settings.autoHint')}</p>
+      </div>
+    </div>
+    <div class="field">
+      <span class="name" id="rules-label">{t('settings.rules')}</span>
+      <div role="group" aria-labelledby="rules-label">
+        {#each rules as rule (rule.name)}
+          <label class="rule" class:off={!config.auto_clean}>
+            <input type="checkbox" checked={config.auto_clean_rules.includes(rule.name)} disabled={!config.auto_clean} onchange={() => toggleRule(rule.name)} />
+            <span class="rule-text">
+              <span class="rule-name">{rule.name}</span>
+              <span class="muted">{t(rule.how)}</span>
+            </span>
+          </label>
+        {/each}
+        <p class="muted">{t('settings.rulesHint')}</p>
+      </div>
+    </div>
+    {#each fields as f (f.key)}
+      <div class="field">
+        <label for={f.key}>{t(f.label)}</label>
+        <div>
+          <span class="control"><input id={f.key} type="number" min={f.min} step="1" required bind:value={config[f.key]} /> <span class="muted">{t(f.unit, { count: config[f.key] ?? 0 })}</span></span>
+          {#if f.hint}<p class="muted">{t(f.hint)}</p>{/if}
+        </div>
+      </div>
+    {/each}
+    <div class="field">
+      <label for="language">{t('settings.language')}</label>
+      <div>
+        <select id="language" value={locale()} onchange={(e) => setLocale(e.currentTarget.value)}>
+          {#each Object.entries(languages) as [code, name] (code)}
+            <option value={code}>{name}</option>
+          {/each}
+        </select>
+      </div>
+    </div>
+    <div class="actions">
+      <button class="btn primary" type="submit" disabled={saving}>{t('settings.save')}</button>
+      <span class="muted" role="status">{saved ? t('settings.saved') : ''}</span>
+    </div>
+  </form>
+{:else if config === undefined}
+  <p class="muted pending">{t('common.loading')}</p>
+{/if}
+
+<style>
+  h1 {
+    font: 600 20px/28px var(--font-sans);
+    letter-spacing: -0.02em;
+    margin-bottom: 16px;
+  }
+  form {
+    max-width: 680px;
+  }
+  .field {
+    display: grid;
+    grid-template-columns: 240px minmax(0, 1fr);
+    gap: 16px;
+    padding: 12px 0;
+    border-top: 1px solid var(--border-1);
+  }
+  /* 20px lines with 4px above sit on the centre of a 28px control and still wrap tightly. */
+  .field > label,
+  .name {
+    padding-top: 4px;
+    font-weight: 550;
+    line-height: 20px;
+    text-wrap: balance;
+  }
+  .control {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 28px;
+  }
+  .rule {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 4px 0;
+  }
+  .rule input {
+    margin-top: 3px;
+  }
+  .rule.off {
+    opacity: 0.5;
+  }
+  /* The whole rule is already dimmed: the box must not fade twice. */
+  .rule.off input {
+    opacity: 1;
+  }
+  .rule-text {
+    display: flex;
+    flex-direction: column;
+    line-height: 20px;
+  }
+  .rule-name {
+    font-weight: 550;
+  }
+  p {
+    font-size: 12px;
+    line-height: 16px;
+    margin-top: 4px;
+    text-wrap: pretty;
+  }
+  input[type='number'] {
+    width: 72px;
+    text-align: right;
+    user-select: text;
+  }
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border-1);
+  }
+</style>
