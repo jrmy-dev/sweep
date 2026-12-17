@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>sweep: reclaim disk space left by coding agents on Windows</title>
+  <meta name="description" content="sweep finds the caches, stale worktrees and virtual disks that AI coding agents and dev tools leave on a Windows 11 machine, and only calls an item safe after checking that nothing would be lost.">
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="sweep: reclaim disk space left by coding agents on Windows">
+  <meta property="og:description" content="Finds caches, stale worktrees and virtual disks. Nothing is called safe until every check passes, and nothing is deleted directly.">
+  <meta property="og:image" content="og-image.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="site-head">
+    <div class="wrap">
+      <a class="wordmark" href="#top" aria-label="sweep, top of page">
+        <svg width="20" height="20" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+          <rect width="32" height="32" rx="7" fill="#111110"/>
+          <path d="M8 10.5h16M8 16h11M8 21.5h6" stroke="#ededea" stroke-width="2.75" stroke-linecap="round"/>
+          <circle cx="23" cy="21.5" r="1.7" fill="#6aa8ff"/>
+        </svg>
+        sweep
+      </a>
+      <nav aria-label="Sections">
+        <ul>
+          <li><a href="#verdicts">Verdicts</a></li>
+          <li><a href="#never">Never touched</a></li>
+          <li><a href="#journal">Journal</a></li>
+          <li><a href="#install">Install</a></li>
+          <li><a href="#faq">FAQ</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" id="top" aria-labelledby="hero-title">
+      <div class="wrap">
+        <div class="hero-grid">
+          <div class="hero-copy">
+            <p class="status">Windows 11. Command line and tray app.</p>
+            <h1 id="hero-title">Reclaim the disk space your coding agents leave behind.</h1>
+            <p class="lead">sweep finds the caches, stale worktrees and virtual disks that pile up on a machine running Claude Code, Codex, Cursor and their toolchains. An item is only called safe after sweep has checked that nothing would be lost, and sweep never deletes your files directly.</p>
+            <div class="actions">
+              <a class="btn primary" href="#install">Install</a>
+              <a class="btn" href="#verdicts">How verdicts work</a>
+            </div>
+            <ul class="hero-facts">
+              <li>No telemetry</li>
+              <li>No account</li>
+              <li>No network calls</li>
+              <li>MIT or Apache-2.0</li>
+            </ul>
+          </div>
+
+          <div class="term">
+            <div class="term-head"><span>PowerShell</span><span>read-only</span></div>
+            <pre tabindex="0" role="region" aria-label="Example output of sweep scan"><span class="prompt">PS C:\Users\dev&gt;</span> sweep scan
+≤  43.2 GB  <span class="v-safe">safe  </span>  uv cache  —  Prune drops only entries no environment uses
+<span class="path">                    C:\Users\dev\AppData\Local\uv\cache</span>
+≤  36.5 GB  <span class="v-review">review</span>  Docker data disk  —  Virtual disk never shrinks on its own: prune, then compact
+<span class="path">                    C:\Users\dev\AppData\Local\Docker\wsl\disk</span>
+   22.7 GB  <span class="v-review">review</span>  Android emulator images  —  Each virtual device holds several GB
+<span class="path">                    C:\Users\dev\.android\avd</span>
+    3.1 GB  <span class="v-keep">keep  </span>  Worktree api-fix-auth (api)  —  A live Claude Code session is running in c:/users/dev/code/api-fix-auth
+<span class="path">                    C:/Users/dev/code/api-fix-auth</span>
+≤   2.6 GB  <span class="v-review">review</span>  Temp files  —  Extracted files keep their archive dates, and installers and agent scratch folders live here
+<span class="path">                    C:\Users\dev\AppData\Local\Temp</span>
+    1.4 GB  <span class="v-safe">safe  </span>  Worktree tidy-logs (api)  —  Agent worktree: clean, commits preserved elsewhere, unused and idle past the minimum age
+<span class="path">                    C:/Users/dev/.cursor/worktrees/api/tidy-logs</span>
+
+<span class="dim">safe 44.6 GB · review 61.8 GB · keep 3.1 GB · scanned 2026-12-08 16:02Z in 38.4 s</span></pre>
+          </div>
+        </div>
+
+        <figure class="shot">
+          <picture>
+            <source srcset="app-overview-dark.png" media="(prefers-color-scheme: dark)">
+            <img class="shot-frame" src="app-overview-light.png" width="2200" height="1440" loading="lazy" alt="The overview screen of the sweep desktop app: the amount that is safe to reclaim, the amount that needs review, a disk usage bar, and the most recent actions from the journal.">
+          </picture>
+          <figcaption>The desktop app reads the same scan as the command line: what is safe to reclaim, what needs review, and recent activity from the journal. The figures depend on the machine.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section" id="problem" aria-labelledby="problem-title">
+      <div class="wrap section-grid">
+        <div>
+          <span class="label">The problem</span>
+          <h2 id="problem-title">Agents create a lot, and clean up very little.</h2>
+        </div>
+        <div>
+          <div class="prose">
+            <p>Every agent session can add a worktree, a virtual environment, a package cache entry, a browser build for tests, and a few background processes. Each of those is reasonable on its own. After a few months of parallel sessions the drive is full and nobody remembers which folder still matters.</p>
+            <p>Generic cleaners sort by size. Size does not tell you whether a worktree holds a commit that exists nowhere else, or whether a session is still running inside it.</p>
+          </div>
+          <dl class="figures block">
+            <div><dt>uv cache</dt><dd><span>up to</span> 43.2 GB</dd></div>
+            <div><dt>Docker data disk</dt><dd><span>up to</span> 36.5 GB</dd></div>
+            <div><dt>Android emulator images</dt><dd>22.7 GB</dd></div>
+            <div><dt>Three items, one machine</dt><dd><span>up to</span> 102.4 GB</dd></div>
+          </dl>
+          <p class="note block">Example figures, the three largest items of the scan above. "Up to" marks an upper bound, shown as ≤ in the terminal: a prune only drops entries that nothing references.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="verdicts" aria-labelledby="verdicts-title">
+      <div class="wrap section-grid">
+        <div>
+          <span class="label">How it decides</span>
+          <h2 id="verdicts-title">Three verdicts. A failed check never becomes "safe".</h2>
+        </div>
+        <div>
+          <div class="prose">
+            <p>Each candidate gets one verdict. <strong class="v-safe">safe</strong> means every deterministic check passed. <strong class="v-review">review</strong> means a person has to decide, and sweep acts only if you name the item exactly. <strong class="v-keep">keep</strong> means sweep will not act on it, and lists it so you can see why.</p>
+            <p>A git worktree goes through the gates below, in this order. A check that cannot run, because git state, the session registry or the process table is unreadable, yields review at that point, never safe. Every gate runs again immediately before a removal.</p>
+          </div>
+
+          <div class="table-scroll block" tabindex="0" role="region" aria-label="Worktree gates">
+            <table class="gates">
+              <thead>
+                <tr><th scope="col">#</th><th scope="col">Gate</th><th scope="col">If it trips</th></tr>
+              </thead>
+              <tbody>
+                <tr><th scope="row">1</th><td>Worktree is locked by git</td><td class="verdict v-keep">keep</td></tr>
+                <tr><th scope="row">2</th><td>A live Claude Code session is running in it, or in a folder containing it</td><td class="verdict v-keep">keep</td></tr>
+                <tr><th scope="row">3</th><td>Any running process has its working directory inside it</td><td class="verdict v-keep">keep</td></tr>
+                <tr><th scope="row">4</th><td>A rebase, merge, cherry-pick, revert or bisect is in progress</td><td class="verdict v-keep">keep</td></tr>
+                <tr><th scope="row">5</th><td>Uncommitted or untracked files exist</td><td class="verdict v-keep">keep</td></tr>
+                <tr><th scope="row">6</th><td>Commits exist on no remote and on no other local branch</td><td class="verdict v-keep">keep</td></tr>
+                <tr><th scope="row">7</th><td>Ignored files that a build cannot recreate, such as <code>.env</code> or a local database</td><td class="verdict v-review">review, by hand only</td></tr>
+                <tr><th scope="row">8</th><td>Session registry or process working directories could not be read</td><td class="verdict v-review">review</td></tr>
+                <tr><th scope="row">9</th><td>Not inside an agent-managed worktree folder</td><td class="verdict v-review">review</td></tr>
+                <tr><th scope="row">10</th><td>Active within the minimum age (3 days by default)</td><td class="verdict v-review">review</td></tr>
+              </tbody>
+              <tfoot>
+                <tr><td></td><td>All ten pass</td><td class="verdict v-safe">safe</td></tr>
+              </tfoot>
+            </table>
+          </div>
+
+          <div class="prose block">
+            <p>Gate 7 is stricter than an ordinary review. <code>git worktree remove</code> deletes ignored files, and they have no other copy and no undo. sweep never removes such a worktree itself, approved or not: it lists the files and the command to run once you have saved what you need. Ignored folders that a build or install recreates, such as <code>node_modules</code> or <code>target</code> at the top level, do not count.</p>
+            <p>Caches follow a simpler rule. Only cleaners that drop unreferenced entries are safe: <code>uv cache prune</code> and <code>pnpm store prune</code>. Anything that wipes a whole cache, anything that takes hours to download again, and anything that may hold your own data is review, usually with a manual hint instead of an action.</p>
+            <p>So three things can be safe today: the uv cache, the pnpm store, and an agent worktree that passes all ten gates. Everything else waits for a person.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="never" aria-labelledby="never-title">
+      <div class="wrap section-grid">
+        <div>
+          <span class="label">Boundaries</span>
+          <h2 id="never-title">What it never touches.</h2>
+        </div>
+        <div>
+          <dl class="rows">
+            <div><dt>Anything with a keep verdict</dt><dd>No flag overrides keep. <code>--approve</code> takes the exact label of a review item that has an executable action; a fragment matches nothing, and the dry run lists the labels that can be approved.</dd></div>
+            <div><dt>Branches and the main worktree</dt><dd>Removing a linked worktree leaves its branch in place. The main worktree of a repository is never a candidate.</dd></div>
+            <div><dt>Uncommitted work</dt><dd>Worktrees are removed with <code>git worktree remove</code>, without <code>--force</code>. If a file appeared since the last check, git refuses and sweep records the failure.</dd></div>
+            <div><dt>Ignored files with no other copy</dt><dd>A worktree holding a <code>.env</code>, a local database or any other ignored file a build cannot recreate is left for you to remove by hand.</dd></div>
+            <div><dt>Agent memory folders</dt><dd>Session history is measured and reported for review. Memory folders are skipped by name whatever their age, and sweep has no action that deletes transcripts.</dd></div>
+            <div><dt>Links and junctions</dt><dd>Symbolic links and reparse points are never moved to quarantine.</dd></div>
+            <div><dt>Running processes</dt><dd><code>sweep ps</code> lists leftover agent processes and the memory they hold. There is no command that ends one.</dd></div>
+            <div><dt>Anything, on an agent's request</dt><dd>The MCP tools and the session hook are read-only. An agent can see the scan; it cannot start a clean.</dd></div>
+            <div><dt>Unknown locations</dt><dd>sweep reports a fixed list of known tool locations and the repositories it finds. It does not hunt for large files across the drive.</dd></div>
+          </dl>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="journal" aria-labelledby="journal-title">
+      <div class="wrap section-grid">
+        <div>
+          <span class="label">Autonomy</span>
+          <h2 id="journal-title">Off by default, opt-in per rule, and always on the record.</h2>
+        </div>
+        <div>
+          <ol class="steps">
+            <li><span><strong>The background loop only scans</strong> until you turn on automatic cleaning. Even then it cleans nothing until you allow rules by name: <code>"uv cache"</code>, <code>"pnpm store"</code>, or <code>"Agent worktrees"</code>, which covers every agent worktree with a safe verdict.</span></li>
+            <li><span><strong>Only safe items are eligible.</strong> Review items need a manual run and an <code>--approve</code> with their exact label.</span></li>
+            <li><span><strong>Each pass has a budget</strong> of 20 GB by default for worktree removals and quarantine moves, so a wrong verdict has a bounded cost. Tool cleaners are outside it: a prune only drops what nothing references. A cleaner is skipped while its tool is running, and runs at most once in 24 hours.</span></li>
+            <li><span><strong>Intent is written first.</strong> Each action is appended to a local journal and synced to disk before the disk is touched, then again with its result: freed, quarantined, skipped or failed.</span></li>
+            <li><span><strong>Quarantine is a move, not a delete.</strong> Quarantined items stay restorable with <code>sweep undo</code> for 7 days by default. Only when automatic cleaning is on, and free space falls under a threshold you set, the oldest runs are released early, one at a time, and never those younger than one hour.</span></li>
+          </ol>
+
+          <div class="term block">
+            <div class="term-head"><span>PowerShell</span><span>journal</span></div>
+            <pre tabindex="0" role="region" aria-label="Example output of sweep history"><span class="prompt">PS C:\Users\dev&gt;</span> sweep history
+2026-12-08 16:05Z  run 1796745900318  manual  run_tool_cleaner      18.4 GB  freed
+<span class="path">                    C:\Users\dev\AppData\Local\uv\cache</span>
+2026-12-08 16:06Z  run 1796745900318  manual  quarantine             412 MB  quarantined
+<span class="path">                    C:\Users\dev\AppData\Local\Temp\playwright-artifacts-Xk2q</span>
+2026-12-08 16:06Z  run 1796745900318  manual  git_worktree_remove     1.4 GB  freed
+<span class="path">                    C:/Users/dev/.cursor/worktrees/api/tidy-logs
+                    branch tidy-logs at 9f2c1e7ab04d5c63e81f0a7d2b9c4e56a3d8f012</span>
+2026-12-15 16:35Z  run 1796745900318  daemon  purge                  412 MB  purged
+<span class="path">                    C:\Users\dev\AppData\Local\sweep\quarantine\1796745900318</span></pre>
+          </div>
+          <p class="note block">This run was <code>sweep clean --apply --approve "Temp files"</code>: the Temp entry was quarantined because it was named, then purged by the background loop seven days later. The uv prune freed 18.4 GB of the 43.2 GB upper bound: the journal records what was measured, not what was estimated. A removed worktree is not restorable, so its branch and commit are written down. Intent lines, which the journal writes before each action, are left out of this excerpt.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="background" aria-labelledby="background-title">
+      <div class="wrap section-grid">
+        <div>
+          <span class="label">In the background</span>
+          <h2 id="background-title">A tray app, and read-only tools for your agents.</h2>
+        </div>
+        <div>
+          <dl class="rows">
+            <div><dt>Tray app</dt><dd>The desktop app keeps running in the tray when its window is closed. It scans on an interval (30 minutes by default), expires the quarantine, and cleans the rules you allowed if automatic cleaning is on. It never opens a console window, and only one instance runs.</dd></div>
+            <div><dt>Start with Windows</dt><dd>A switch in Settings adds a per-user entry to the Windows Run registry key. At sign-in the app starts in the tray, without a window. Turning the switch off removes the entry.</dd></div>
+            <div><dt>Console equivalent</dt><dd><code>sweep daemon</code> runs the same loop in a terminal, and <code>sweep daemon --once</code> runs a single pass.</dd></div>
+            <div><dt>Low disk space</dt><dd>Under the alert threshold (50 GB free by default) the tray tooltip says so after the next background pass and the free-space figure in the app sidebar is highlighted. There is no pop-up notification.</dd></div>
+            <div><dt>MCP server</dt><dd><code>sweep mcp</code> gives an agent four read-only tools: disk status, cleanup candidates, cleanup history and leftover processes. They read the last saved scan and never start one.</dd></div>
+            <div><dt>Session hook</dt><dd><code>sweep hook</code> is a Claude Code SessionStart hook. When space is low it tells the agent so in one line; otherwise it prints nothing.</dd></div>
+            <div><dt>Registration</dt><dd>The MCP server and the hook do nothing until you register them. <code>sweep install</code> prints the commands and changes nothing itself.</dd></div>
+          </dl>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="install" aria-labelledby="install-title">
+      <div class="wrap section-grid">
+        <div>
+          <span class="label">Install</span>
+          <h2 id="install-title">Download a release, or build from source.</h2>
+        </div>
+        <div>
+          <div class="prose">
+            <p>Releases, when available, are on the <a href="https://github.com/jrmy-dev/sweep/releases">GitHub releases page</a>: a zip with <code>sweep.exe</code> and an installer for the desktop app. The binaries are not code-signed yet, so Windows SmartScreen will warn on first run. Code signing, winget and Scoop packages are planned.</p>
+            <p>To build from source you need a recent stable Rust toolchain and Git on your <code>PATH</code>.</p>
+          </div>
+          <div class="term block">
+            <div class="term-head"><span>PowerShell</span><span>from the repository root</span></div>
+            <pre tabindex="0" role="region" aria-label="Build commands">cargo build --release
+.\target\release\sweep.exe scan            <span class="dim"># read-only</span>
+.\target\release\sweep.exe clean           <span class="dim"># dry run: prints the plan</span>
+.\target\release\sweep.exe clean --apply   <span class="dim"># acts on safe items only</span>
+.\target\release\sweep.exe history</pre>
+          </div>
+          <div class="prose block">
+            <p>The desktop app lives in <code>app/</code> and builds with pnpm and the Tauri CLI: <code>pnpm install</code>, then <code>pnpm tauri build</code>. See the <a href="https://github.com/jrmy-dev/sweep/blob/main/README.md">README</a> for the full command list and configuration keys.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="faq" aria-labelledby="faq-title">
+      <div class="wrap section-grid">
+        <div>
+          <span class="label">FAQ</span>
+          <h2 id="faq-title">Honest answers.</h2>
+        </div>
+        <div class="faq">
+          <div>
+            <h3>Why not just delete?</h3>
+            <p>Because the expensive mistakes are quiet ones: an ignored <code>.env</code>, a commit that was never pushed, a cache an install is reading right now. Deleting a tool's cache files by hand can also leave its index inconsistent. sweep uses the owning tool's cleaner, <code>git worktree remove</code> without force, or a quarantine move it can reverse.</p>
+          </div>
+          <div>
+            <h3>Does it send my data anywhere?</h3>
+            <p>No. There is no telemetry, no account and no network call in sweep. The journal, configuration, last scan and quarantine stay in a folder under your local app data. If you register the MCP server with an agent, that agent can read sizes, paths, verdicts, history and a shortened process list, and handles them like anything else it reads; see the <a href="privacy.html">privacy page</a>. A planned, optional feature may send metadata only (paths, sizes, dates, git state, never file contents) to the Claude API with your own key to explain review items. It will be off unless you enable it, and it can only make a verdict stricter.</p>
+          </div>
+          <div>
+            <h3>Can an agent clean for me?</h3>
+            <p>No. The MCP tools are read-only, and the session hook only prints a warning. Cleaning takes a person running <code>sweep clean --apply</code> or pressing the button in the app, or the background loop acting on the safe rules you allowed in the settings.</p>
+          </div>
+          <div>
+            <h3>How do I clean a review item?</h3>
+            <p>Run <code>sweep clean</code> without <code>--apply</code>: the dry run ends with the review items that can be approved, each with its flag, for example <code>--approve "npm cache"</code>. The label has to match exactly; a fragment matches nothing. Items that only carry a manual hint cannot be approved, and neither can a worktree holding ignored files that a build cannot recreate: sweep tells you what to check and leaves the removal to you.</p>
+          </div>
+          <div>
+            <h3>What about RAM?</h3>
+            <p><code>sweep ps</code> lists agent runtimes whose launcher is gone, with their memory, uptime and command line. It never ends a process, automatically or otherwise: some services detach on purpose, and sweep cannot tell which.</p>
+          </div>
+          <div>
+            <h3>Can I undo a clean?</h3>
+            <p>Partly, and it depends on the action. Quarantined items go back with <code>sweep undo</code>, or from the app, until they are purged. A tool cleaner's work cannot be undone, but those caches refill on demand. A removed worktree is recreated from its branch, which is left in place and recorded in the journal.</p>
+          </div>
+          <div>
+            <h3>Why did the disk not get any emptier after a quarantine?</h3>
+            <p>A quarantine is a rename on the same volume. Space is only released when the quarantine is purged, after the retention period or with <code>sweep purge</code>. The output keeps "quarantined" and "freed" as separate numbers for that reason.</p>
+          </div>
+          <div>
+            <h3>Which agents and platforms are covered?</h3>
+            <p>Windows 11 is the only target today. Live-session detection reads the Claude Code session registry; sessions of other agents are caught by the generic check on process working directories. Agent-managed worktree folders of Claude Code, Codex, Cursor and opencode are recognised. Worktrees anywhere else are never rated safe.</p>
+          </div>
+          <div>
+            <h3>Which languages does it speak?</h3>
+            <p>The desktop app ships in English, French, Spanish, German, Portuguese, Italian, Japanese and Simplified Chinese. It picks the language from your system at launch, and you can change it in Settings. The command line, and the verdict reasons that come from the engine, are in English.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-foot">
+    <div class="wrap">
+      <p>sweep is dual-licensed under MIT or Apache-2.0, at your option. Copyright 2026 Jérémy (jrmy-dev).</p>
+      <ul>
+        <li><a href="https://github.com/jrmy-dev/sweep/blob/main/README.md">README</a></li>
+        <li><a href="privacy.html">Privacy</a></li>
+        <li><a href="https://github.com/jrmy-dev/sweep/blob/main/SECURITY.md">Security</a></li>
+        <li><a href="https://github.com/jrmy-dev/sweep/blob/main/CONTRIBUTING.md">Contributing</a></li>
+      </ul>
+    </div>
+  </footer>
+</body>
+</html>

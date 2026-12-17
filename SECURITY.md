@@ -1,0 +1,44 @@
+# Security
+
+sweep moves and removes data on your behalf, so a bug in it can cost real work. Reports are welcome and taken seriously.
+
+## Reporting a vulnerability
+
+Please do not open a public issue for a security problem.
+
+- Send a private report to [contact@byjrmy.dev](mailto:contact@byjrmy.dev).
+- Include the sweep version (`sweep --version`), your Windows version, what happened, and the relevant lines of `sweep history --json` if an action was involved. Remove paths you do not want to share.
+
+Reports are acknowledged as soon as a maintainer has read them. Once a fix is available, the report is credited unless you prefer otherwise.
+
+Releases, when available, are published only on the [GitHub releases page](https://github.com/jrmy-dev/sweep/releases), with a SHA-256 file next to the CLI archive. The binaries are not code-signed yet, so Windows SmartScreen will warn on first run. Do not run a sweep binary obtained anywhere else; building from source you have checked out yourself is always an option.
+
+## Scope
+
+In scope:
+
+- data loss: anything that makes sweep delete, move or overwrite something a `keep` or `review` verdict should have protected, or that it could not restore when it claimed it could;
+- a verdict of `safe` for an item that fails one of the documented gates;
+- an `--approve` that cleans something other than the exactly named `review` candidate, or a candidate that only has a manual hint;
+- an MCP tool or the session hook changing anything on disk, or the MCP process list exposing command-line arguments or working directories;
+- code execution or privilege issues caused by sweep, for example through a crafted repository, path or environment;
+- journal integrity: an action that leaves no journal entry.
+
+Out of scope:
+
+- behaviour of the third-party tools sweep invokes (`uv`, `pnpm`, `npm`, `pip`, `git`) when run as documented;
+- an attacker who already controls your Windows account or your `PATH`;
+- what an AI agent you connected does with the information the read-only MCP tools gave it;
+- candidates that are reported as `review` with an imprecise size.
+
+## Threat model
+
+- **The main risk is sweep itself being wrong.** The design assumes verdicts can be mistaken: a failed or unavailable check never produces `safe`, worktree gates are re-run right before removal, `git worktree remove` is called without `--force`, a worktree holding ignored files that cannot be regenerated is never removed by sweep at all, and automatic worktree removals and quarantine moves share a per-pass byte budget. Tool cleaners are outside that budget; the only ones rated `safe` drop unreferenced entries.
+- **Repositories are untrusted input.** Every git command sweep runs, for the worktree checks, the build-output scan and the removal itself, has `core.fsmonitor` disabled and hooks pointed at nothing, so a repository cannot make sweep execute a program of its choosing. Git also runs with optional locks off, so a scan does not rewrite an index.
+- **External cleaners are resolved, not trusted.** A tool's cleaner is looked up on absolute `PATH` entries only, never in the current directory, runs from sweep's own state directory, is skipped while the tool or one of its launchers is running, and is killed after a timeout.
+- **Quarantine is a rename, not a copy.** Links and reparse points are never moved, items whose names cannot be journaled are skipped, and the intent is written and synced before the move so a crash cannot leave an item without a record.
+- **Approvals are exact and manual.** `--approve` matches a whole label, never a fragment, and only for a `review` candidate with an action. The background loop takes no approvals: it cleans `safe` candidates of the rules listed in the settings and nothing else.
+- **Agents get read-only access.** The MCP server offers four tools that read the last saved scan, the journal, disk space and a process list reduced to the program and its script name. It has no tool that cleans, restores or writes, and it never starts a scan. The session hook only prints a line. Both run only if you register them.
+- **Start with Windows is a per-user Run value.** The desktop app writes it through `reg.exe` addressed by absolute path, under `HKCU`, without elevation. Only one instance of the app runs.
+- **State is local and unprivileged.** The journal, settings and quarantine live under your local app data with your account's permissions. sweep is meant to run as your normal user, and anyone who can write that folder can already act as you.
+- **No network surface.** sweep opens no sockets and makes no requests; the MCP server speaks over standard input and output only. The planned optional AI explanations would add an outbound call with your own key; it would carry metadata only and could only tighten a verdict.

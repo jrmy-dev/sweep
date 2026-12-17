@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy: sweep</title>
+  <meta name="description" content="sweep is a local tool. It makes no network calls, has no telemetry and needs no account. This page says what it reads, what it stores, what a connected agent can see and how to delete it.">
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Privacy: sweep">
+  <meta property="og:description" content="sweep is a local tool. It makes no network calls, has no telemetry and needs no account.">
+  <meta property="og:image" content="og-image.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="site-head">
+    <div class="wrap">
+      <a class="wordmark" href="index.html" aria-label="sweep, home page">
+        <svg width="20" height="20" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+          <rect width="32" height="32" rx="7" fill="#111110"/>
+          <path d="M8 10.5h16M8 16h11M8 21.5h6" stroke="#ededea" stroke-width="2.75" stroke-linecap="round"/>
+          <circle cx="23" cy="21.5" r="1.7" fill="#6aa8ff"/>
+        </svg>
+        sweep
+      </a>
+      <nav aria-label="Sections of the home page">
+        <ul>
+          <li><a href="index.html#verdicts">Verdicts</a></li>
+          <li><a href="index.html#never">Never touched</a></li>
+          <li><a href="index.html#journal">Journal</a></li>
+          <li><a href="index.html#install">Install</a></li>
+          <li><a href="index.html#faq">FAQ</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" aria-labelledby="privacy-title">
+      <div class="wrap">
+        <p class="status">Privacy. Last updated 17 December 2026.</p>
+        <h1 id="privacy-title">sweep sends nothing anywhere.</h1>
+        <p class="lead">sweep is a local tool. It makes no network calls, has no telemetry and needs no account. This page says what it reads, what it stores and where, what an AI agent can see if you connect one, and what would change if a planned optional feature ships.</p>
+        <ul class="hero-facts">
+          <li>No telemetry</li>
+          <li>No account</li>
+          <li>No network calls</li>
+          <li>Agents read-only, opt-in</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="section" id="reads" aria-labelledby="reads-title">
+      <div class="wrap section-grid">
+        <div>
+          <span class="label">Reading</span>
+          <h2 id="reads-title">What sweep reads.</h2>
+        </div>
+        <div>
+          <div class="prose">
+            <p>To build a scan, sweep looks at the following. It does not open your source files, documents or session transcripts.</p>
+          </div>
+          <dl class="rows block">
+            <div><dt>Known tool locations</dt><dd>Sizes and modification dates of files in package caches, temp folders, virtual disks and agent data folders.</dd></div>
+            <div><dt>Git state</dt><dd>For the repositories it finds: the worktree list, status (including the names of ignored files), branch and commit identifiers.</dd></div>
+            <div><dt>The process table</dt><dd>Names, command lines, working directories, memory and start times.</dd></div>
+            <div><dt>The Claude Code session registry</dt><dd>Only to learn which folders have a live session.</dd></div>
+          </dl>
+          <p class="note block">The git commands sweep runs, such as <code>git status</code>, compare working files with the index, as git always does, and report only their state.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="stores" aria-labelledby="stores-title">
+      <div class="wrap section-grid">
+        <div>
+          <span class="label">Storage</span>
+          <h2 id="stores-title">What it stores, and where.</h2>
+        </div>
+        <div>
+          <div class="prose">
+            <p>What sweep writes is in one folder, the state directory: <code>%LOCALAPPDATA%\sweep</code> by default, or the folder named by <code>SWEEP_STATE_DIR</code>.</p>
+          </div>
+          <div class="table-scroll block" tabindex="0" role="region" aria-label="Files in the state directory">
+            <table class="gates">
+              <thead>
+                <tr><th scope="col">File</th><th scope="col">Contents</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><code>journal.jsonl</code></td><td>One line per action: time, run id, trigger (manual or daemon), label, path, action, size, outcome, and for a removed worktree its branch and commit.</td></tr>
+                <tr><td><code>config.toml</code></td><td>Your settings. Present only once settings have been saved from the app or written by hand.</td></tr>
+                <tr><td><code>last-scan.json</code></td><td>The most recent scan: candidate labels, paths, sizes, verdicts, reasons and actions. A reason can name a few ignored files of a worktree.</td></tr>
+                <tr><td><code>quarantine\</code></td><td>The items moved out of place by a clean, grouped by run, until they are restored or purged. These are your original files.</td></tr>
+                <tr><td><code>sweep.lock</code></td><td>A lock file that keeps two runs from acting at once. It holds the id of the last run.</td></tr>
+                <tr><td><code>cleaner-stderr.log</code></td><td>The error output of the last tool cleaner sweep ran. Overwritten each time.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="prose block">
+            <p>These files contain paths from your machine, which can include project and user names. They are not encrypted and are readable by your Windows account. <code>sweep ps</code> shows process command lines on screen and does not store them.</p>
+            <p>The desktop app adds three things outside that folder.</p>
+          </div>
+          <dl class="rows block">
+            <div><dt>WebView data folder</dt><dd><code>%LOCALAPPDATA%\dev.sweep.app</code> holds the WebView's own cache and local storage.</dd></div>
+            <div><dt>Language preference</dt><dd>Kept in the WebView's local storage, inside that folder, once you pick a language in Settings. Automatic detection stores nothing.</dd></div>
+            <div><dt>Start with Windows</dt><dd>While the switch is on, a value named <code>Sweep</code> exists under <code>HKCU\Software\Microsoft\Windows\CurrentVersion\Run</code>. It holds the path of the app and the <code>--background</code> flag.</dd></div>
+          </dl>
+          <p class="note block">The app loads its interface and fonts from its own bundle and does not contact a server.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="network" aria-labelledby="network-title">
+      <div class="wrap section-grid">
+        <div>
+          <span class="label">Network</span>
+          <h2 id="network-title">What leaves your machine.</h2>
+        </div>
+        <div>
+          <div class="prose">
+            <p><strong>Through sweep itself, nothing.</strong> sweep does not send data to its author or to anyone else.</p>
+            <p>The tools sweep runs on your behalf are your own installed tools and behave as they normally do: <code>uv cache prune</code>, <code>pnpm store prune</code>, <code>git worktree remove</code>, and for review items you approve, <code>npm cache clean</code> and <code>pip cache purge</code>.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="agents" aria-labelledby="agents-title">
+      <div class="wrap section-grid">
+        <div>
+          <span class="label">Agents</span>
+          <h2 id="agents-title">AI agents you connect.</h2>
+        </div>
+        <div>
+          <div class="prose">
+            <p>sweep can expose information to an AI coding agent in two ways. Neither is active unless you register it yourself; <code>sweep install</code> only prints the commands and changes nothing.</p>
+          </div>
+          <dl class="rows block">
+            <div><dt>MCP server</dt><dd><code>sweep mcp</code> is a local program the agent starts and talks to over standard input and output. It gives the agent read access to free and total disk space, the last scan (labels, paths, sizes, verdicts, reasons and actions), the 50 most recent journal entries, and a shortened list of leftover processes: pid, name, memory, age, and the program with its script name, without arguments or working directory.</dd></div>
+            <div><dt>Session hook</dt><dd><code>sweep hook</code> prints one line with the amount of free space when disk space is low, for the agent to read. Otherwise it prints nothing.</dd></div>
+            <div><dt>Read-only</dt><dd>Neither can clean, restore or change settings.</dd></div>
+          </dl>
+          <p class="note block">Whatever an agent reads this way becomes part of its conversation and is handled by that agent's provider under their terms, like anything else the agent reads on your machine.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="planned" aria-labelledby="planned-title">
+      <div class="wrap section-grid">
+        <div>
+          <span class="label">Planned, not implemented</span>
+          <h2 id="planned-title">Optional AI explanations.</h2>
+        </div>
+        <div>
+          <div class="prose">
+            <p>The idea is to help with review items by asking a model to explain what an item is. This feature does not exist yet. If it ships, these are the rules it will follow.</p>
+          </div>
+          <dl class="rows block">
+            <div><dt>Off by default</dt><dd>It will be opt-in and will use an API key that you provide. Requests would go from your machine to the Claude API, under your own account and its terms.</dd></div>
+            <div><dt>Metadata only</dt><dd>Paths, sizes, dates and git state, for example "clean, 0 unpushed commits".</dd></div>
+            <div><dt>Never file contents</dt><dd>No source file, document or transcript would be sent.</dd></div>
+            <div><dt>Stricter only</dt><dd>Its answer could move a verdict from review to keep, never towards safe.</dd></div>
+          </dl>
+          <p class="note block">This page will be updated with the exact fields before the feature is released.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="delete" aria-labelledby="delete-title">
+      <div class="wrap section-grid">
+        <div>
+          <span class="label">Your data</span>
+          <h2 id="delete-title">How to delete everything.</h2>
+        </div>
+        <div>
+          <ol class="steps">
+            <li><span><strong>Turn off "Start with Windows"</strong> in the app's Settings. This removes the registry value. By hand: delete the value <code>Sweep</code> under <code>HKCU\Software\Microsoft\Windows\CurrentVersion\Run</code>.</span></li>
+            <li><span><strong>Quit the app</strong> from its tray menu, and stop <code>sweep daemon</code> if you run it.</span></li>
+            <li><span><strong>Unregister the MCP server and the session hook</strong> in your agent's settings, if you registered them.</span></li>
+            <li><span><strong>Restore what you still want</strong> from the quarantine with <code>sweep undo &lt;run-id&gt;</code>. <code>sweep history</code> lists the run ids.</span></li>
+            <li><span><strong>Delete the state directory</strong>, <code>%LOCALAPPDATA%\sweep</code>. This permanently deletes the quarantine with it.</span></li>
+            <li><span><strong>If you used the desktop app</strong>, also delete the <code>dev.sweep.app</code> folder under <code>%LOCALAPPDATA%</code>.</span></li>
+          </ol>
+          <p class="note block">Removing the binaries then leaves nothing of sweep behind.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="contact" aria-labelledby="contact-title">
+      <div class="wrap section-grid">
+        <div>
+          <span class="label">Contact</span>
+          <h2 id="contact-title">Questions.</h2>
+        </div>
+        <div>
+          <div class="prose">
+            <p>Write to <a href="mailto:contact@byjrmy.dev">contact@byjrmy.dev</a>. To report a security problem, use the same address and see the <a href="https://github.com/jrmy-dev/sweep/blob/main/SECURITY.md">security policy</a>.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-foot">
+    <div class="wrap">
+      <p>sweep is dual-licensed under MIT or Apache-2.0, at your option. Copyright 2026 Jérémy (jrmy-dev).</p>
+      <ul>
+        <li><a href="https://github.com/jrmy-dev/sweep/blob/main/README.md">README</a></li>
+        <li><a href="privacy.html" aria-current="page">Privacy</a></li>
+        <li><a href="https://github.com/jrmy-dev/sweep/blob/main/SECURITY.md">Security</a></li>
+        <li><a href="https://github.com/jrmy-dev/sweep/blob/main/CONTRIBUTING.md">Contributing</a></li>
+      </ul>
+    </div>
+  </footer>
+</body>
+</html>
