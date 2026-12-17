@@ -40,8 +40,16 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<String> {
 
 /// Comparable form of a path: git prints `C:/x`, Windows APIs `C:\X` or `\\?\C:\x`.
 /// Lowercasing can only produce extra matches, which err towards keeping.
+///
+/// A path that no longer exists (a session whose folder was deleted) cannot be canonicalized as
+/// a whole, so its longest existing ancestor is resolved and the rest appended: otherwise a
+/// short 8.3 name or a junction in that ancestor would make it miss the directory it is inside.
 pub(crate) fn normalize(path: &Path) -> String {
-    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let existing = path.ancestors().find_map(|a| fs::canonicalize(a).ok().map(|resolved| (a, resolved)));
+    let resolved = match existing {
+        Some((ancestor, resolved)) => resolved.join(path.strip_prefix(ancestor).unwrap_or(Path::new(""))),
+        None => path.to_path_buf(),
+    };
     let unified = resolved.to_string_lossy().replace('\\', "/").to_lowercase();
     unified.strip_prefix("//?/").unwrap_or(&unified).trim_end_matches('/').to_owned()
 }
@@ -73,6 +81,17 @@ pub(crate) fn is_inside(path: &str, dir: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalize_resolves_the_existing_part_of_a_missing_path() {
+        let dir = std::env::temp_dir().join(format!("sweep-normalize-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // The temp dir may be spelled with a short 8.3 name or reached through a link; a child
+        // that does not exist must still compare as inside its resolved parent.
+        let missing = normalize(&dir.join("gone").join("deeper"));
+        assert_eq!(missing, format!("{}/gone/deeper", normalize(&dir)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn inside_respects_component_boundaries() {
