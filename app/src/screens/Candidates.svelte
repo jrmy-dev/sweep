@@ -111,7 +111,7 @@
       <Verdict verdict={group.verdict} />
       <span class="muted">{group.rows.length} · {sizeText(group.rows.reduce((n, c) => n + c.bytes, 0))}</span>
     </div>
-    {#each group.rows as c (c.path)}
+    {#each group.rows as c (c.label)}
       <!-- Only a row that can be ticked is a label: a click anywhere on it toggles the box. -->
       <svelte:element this={selectable(c) ? 'label' : 'div'} class="row item" class:locked={!selectable(c)}>
         {#if selectable(c)}
