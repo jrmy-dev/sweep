@@ -1,0 +1,339 @@
+use std::time::Duration;
+
+mod mcp;
+
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use sweep_actions::config::{Config, GB};
+use sweep_actions::{Entry, Outcome, State, Trigger, cache, daemon, journal, quarantine};
+use sweep_core::{Action, Candidate, ScanConfig, Verdict};
+
+/// How long `scan` reuses the saved report.
+const CACHE_MAX_AGE: Duration = Duration::from_secs(15 * 60);
+
+#[derive(Parser)]
+#[command(name = "sweep", version, about = "Reclaim disk space left by dev tools and AI agents")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// List cleanup candidates. Read-only: nothing is deleted.
+    Scan {
+        #[arg(long)]
+        json: bool,
+        /// Ignore the cached report and walk the disk again.
+        #[arg(long)]
+        fresh: bool,
+    },
+    /// Clean every candidate with a `safe` verdict, plus the `review` ones named with --approve.
+    /// Shows the plan unless --apply is given.
+    Clean {
+        #[arg(long)]
+        apply: bool,
+        /// Also clean the `review` candidate with exactly this label, as the dry run prints it
+        /// (repeatable, case-insensitive). `keep` candidates and manual-only ones are never included.
+        #[arg(long, value_name = "LABEL")]
+        approve: Vec<String>,
+    },
+    /// Show what sweep did, manual and automatic runs alike.
+    History {
+        #[arg(long)]
+        json: bool,
+        /// Number of most recent entries to show.
+        #[arg(short, long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Background loop: scan on a schedule, clean safe items if `auto_clean` is on, expire the quarantine.
+    Daemon {
+        /// Run a single pass and exit.
+        #[arg(long)]
+        once: bool,
+    },
+    /// List agent processes whose launcher is gone, with the memory they hold. Read-only.
+    Ps {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Serve read-only tools to an AI agent over MCP (stdio). Agents can look, never clean.
+    Mcp,
+    /// Print a low-disk warning for a Claude Code SessionStart hook. Read-only and instant.
+    Hook,
+    /// Print how to register the MCP server, the session hook and the background task. Changes nothing.
+    Install,
+    /// Print the settings in use and where they are stored.
+    Config,
+    /// Put back everything a run moved to quarantine.
+    Undo { run_id: String },
+    /// Permanently delete quarantined items older than --days. This is what frees their space.
+    Purge {
+        /// Defaults to `quarantine_days` from the settings.
+        #[arg(long)]
+        days: Option<u64>,
+    },
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    match cli.command {
+        Command::Scan { json, fresh } => {
+            let max_age = if fresh { Duration::ZERO } else { CACHE_MAX_AGE };
+            let report = cache::scan_cached(&state()?, &config()?, max_age)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print_candidates(&report.candidates);
+                let total = |v: Verdict| human(report.candidates.iter().filter(|c| c.verdict == v).map(|c| c.bytes).sum());
+                println!(
+                    "\nsafe {} · review {} · keep {} · scanned {} in {:.1} s",
+                    total(Verdict::Safe),
+                    total(Verdict::Review),
+                    total(Verdict::Keep),
+                    utc(report.scanned_at_ms),
+                    report.elapsed_ms as f64 / 1000.0
+                );
+            }
+        }
+        Command::Clean { apply, approve } => {
+            let scan_config = config()?;
+            let state = state()?;
+            // Taken before the scan, which takes minutes: a daemon pass in progress is reported at once.
+            let mut lock = if apply { Some(state.lock()?) } else { None };
+            // Never the cached report: acting on a stale one could remove something that changed since.
+            let report = sweep_core::scan(&scan_config);
+            let plan = sweep_actions::plan(&report.candidates, &approve);
+            let Some(lock) = lock.as_mut() else {
+                print_candidates(&plan.iter().map(|c| (*c).clone()).collect::<Vec<_>>());
+                println!("\nDry run: nothing was changed. Re-run with --apply to clean these {} item(s).", plan.len());
+                let approvable: Vec<&Candidate> = report
+                    .candidates
+                    .iter()
+                    .filter(|c| c.verdict == Verdict::Review && !matches!(c.action, Action::Manual { .. }))
+                    .filter(|c| !plan.iter().any(|planned| std::ptr::eq(*planned, *c)))
+                    .collect();
+                if !approvable.is_empty() {
+                    println!("\nNeeds review. To include one, add its exact label:");
+                    for c in approvable {
+                        println!("  --approve \"{}\"  ({}, {})", c.label, human(c.bytes), c.reason);
+                    }
+                }
+                return Ok(());
+            };
+            let (run_id, entries) = sweep_actions::apply_with_lock(lock, &state, &scan_config, &plan, Trigger::Manual, &approve)?;
+            print_entries(&entries);
+            let done = |quarantined: bool| -> u64 {
+                let matches = |e: &&Entry| e.outcome == Outcome::Done && e.quarantined_at.is_some() == quarantined;
+                entries.iter().filter(matches).map(|e| e.bytes).sum()
+            };
+            println!(
+                "\nrun {run_id} · quarantined {} (still on disk until purged; undo with: sweep undo {run_id}) · freed {}",
+                human(done(true)),
+                human(done(false))
+            );
+        }
+        Command::History { json, limit } => {
+            let all = journal::read_all(&state()?)?;
+            // An intent line is only worth showing when no result followed it, i.e. after a crash.
+            let entries: Vec<Entry> = all
+                .iter()
+                .enumerate()
+                .filter(|(i, e)| {
+                    e.outcome != Outcome::Pending
+                        || !all[i + 1..].iter().any(|later| later.run_id == e.run_id && later.path == e.path)
+                })
+                .map(|(_, e)| e.clone())
+                .collect();
+            let recent = &entries[entries.len().saturating_sub(limit)..];
+            if json {
+                println!("{}", serde_json::to_string_pretty(recent)?);
+            } else {
+                print_entries(recent);
+            }
+        }
+        Command::Daemon { once } => loop {
+            // A failed pass (state dir briefly unavailable, a manual run holding the lock) must not
+            // end a process meant to run unattended for weeks; the next interval tries again.
+            let interval = match daemon_pass() {
+                Ok(minutes) => minutes,
+                Err(e) if once => return Err(e),
+                Err(e) => {
+                    eprintln!("{}  pass failed, retrying next interval: {e:#}", utc(sweep_actions::now_millis()));
+                    Config::default().scan_interval_minutes
+                }
+            };
+            if once {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(interval.saturating_mul(60)));
+        },
+        Command::Ps { json } => {
+            let found = sweep_core::processes::leftovers().context("could not read the process table")?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&found)?);
+            } else {
+                for l in &found {
+                    println!("{:>9}  pid {:<6}  {:<14}  up {:>4} h  {}", human(l.memory_bytes), l.pid, l.name, l.age_secs / 3600, l.reason);
+                    println!("{:>20}{}", "", l.command);
+                }
+                println!("\n{} leftover process(es) holding {}", found.len(), human(found.iter().map(|l| l.memory_bytes).sum()));
+            }
+        }
+        Command::Mcp => mcp::serve(&state()?, &config()?)?,
+        Command::Hook => {
+            // Silent unless space is actually low: a hook that talks on every session start is noise.
+            if let Some(free) = low_free_space() {
+                println!(
+                    "Disk space is low: {} free. Avoid creating large caches or extra worktrees, and tell the user they can run `sweep clean` to review what is reclaimable.",
+                    human(free)
+                );
+            }
+        }
+        Command::Install => {
+            let exe = std::env::current_exe()?;
+            let exe = exe.display();
+            println!("sweep changes nothing on its own. Run the lines you want.\n");
+            println!("# MCP server for Claude Code (read-only tools)\nclaude mcp add sweep -- \"{exe}\" mcp\n");
+            println!("# Low-disk warning at session start: add to the hooks section of your Claude Code settings\n{{ \"hooks\": {{ \"SessionStart\": [{{ \"hooks\": [{{ \"type\": \"command\", \"command\": \"\\\"{}\\\" hook\" }}] }}] }} }}\n", exe.to_string().replace('\\', "\\\\"));
+            println!("# Background scans: the Sweep desktop app runs them from the tray and never opens a terminal.\n# To start it at logon, open the app, go to Settings and turn on \"Start with Windows\".");
+        }
+        Command::Config => {
+            let state = state()?;
+            println!("{}", state.root.join("config.toml").display());
+            println!("{}", serde_json::to_string_pretty(&Config::load(&state)?)?);
+        }
+        Command::Undo { run_id } => {
+            let entries = quarantine::restore(&state()?, &run_id)?;
+            print_entries(&entries);
+            let restored = entries.iter().filter(|e| e.outcome == Outcome::Restored).count();
+            println!("\nrestored {restored} item(s) · {} left in quarantine", entries.len() - restored);
+        }
+        Command::Purge { days } => {
+            let state = state()?;
+            let max_age = match days {
+                Some(days) => Duration::from_secs(days.saturating_mul(86_400)),
+                None => quarantine::retention(&Config::load(&state)?, false),
+            };
+            print_entries(&quarantine::purge(&state, max_age, Trigger::Manual)?)
+        }
+    }
+    Ok(())
+}
+
+/// One daemon pass. Returns the minutes to wait before the next one.
+fn daemon_pass() -> Result<u64> {
+    let state = state()?;
+    // Reloaded every pass so a settings change applies without restarting the daemon.
+    let settings = Config::load(&state)?;
+    let status = daemon::tick(&state, &config()?, &settings)?;
+    println!(
+        "{}  free {}  safe {}  review {}  cleaned {} item(s)  quarantined {}  freed {}  purged {} run(s){}",
+        utc(status.at_ms),
+        status.free_bytes.map_or("unknown".into(), human),
+        human(status.safe_bytes),
+        human(status.review_bytes),
+        status.cleaned_items,
+        human(status.quarantined_bytes),
+        human(status.freed_bytes),
+        status.purged_runs,
+        if status.low_space_alert { "  LOW SPACE" } else { "" }
+    );
+    Ok(settings.scan_interval_minutes)
+}
+
+/// Free space on the home volume when it is under the alert threshold. Every failure (invalid
+/// config.toml, unreadable state, unknown volume) reads as "nothing to say": a session hook
+/// that errors would break the start of every session.
+fn low_free_space() -> Option<u64> {
+    let settings = Config::load(&State::from_env()?).ok()?;
+    let free = sweep_core::disk::free_bytes(&ScanConfig::from_env()?.home)?;
+    (free < settings.alert_free_gb.saturating_mul(GB)).then_some(free)
+}
+
+fn config() -> Result<ScanConfig> {
+    let mut scan = ScanConfig::from_env().context("could not locate the user profile directories")?;
+    Config::load(&state()?)?.apply_to(&mut scan);
+    Ok(scan)
+}
+
+fn state() -> Result<State> {
+    State::from_env().context("could not locate the state directory")
+}
+
+fn print_candidates(candidates: &[Candidate]) {
+    for c in candidates {
+        let verdict = match c.verdict {
+            Verdict::Safe => "safe",
+            Verdict::Review => "review",
+            Verdict::Keep => "keep",
+        };
+        let bound = if c.exact { " " } else { "≤" };
+        println!("{bound}{:>9}  {verdict:<6}  {}  —  {}", human(c.bytes), c.label, c.reason);
+        println!("{:>20}{}", "", c.path.display());
+    }
+}
+
+fn print_entries(entries: &[Entry]) {
+    if entries.is_empty() {
+        println!("Nothing to show.");
+    }
+    for e in entries {
+        let trigger = match e.trigger {
+            Trigger::Manual => "manual",
+            Trigger::Daemon => "daemon",
+        };
+        let outcome = match &e.outcome {
+            Outcome::Pending => "pending (no result recorded yet)".to_owned(),
+            // A quarantined item still takes its space; only the other actions release it.
+            Outcome::Done if e.quarantined_at.is_some() => "quarantined".to_owned(),
+            Outcome::Done => "freed".to_owned(),
+            Outcome::Restored => "restored".to_owned(),
+            Outcome::Purged => "purged".to_owned(),
+            Outcome::Skipped { reason } => format!("skipped: {reason}"),
+            Outcome::Failed { error } => format!("failed: {error}"),
+        };
+        println!(
+            "{}  run {}  {trigger:<6}  {:<18}  {:>9}  {outcome}\n{:>20}{}",
+            utc(e.at_ms),
+            e.run_id,
+            e.action,
+            human(e.bytes),
+            "",
+            e.path.display()
+        );
+        if let Some(note) = &e.note {
+            println!("{:>20}{note}", "");
+        }
+    }
+}
+
+fn human(bytes: u64) -> String {
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GB { format!("{:.1} GB", b / GB) } else { format!("{:.0} MB", b / (1024.0 * 1024.0)) }
+}
+
+/// Civil-from-days conversion, so the CLI needs no date dependency for a UTC timestamp.
+fn utc(ms: u64) -> String {
+    let secs = ms / 1000;
+    let (days, rem) = ((secs / 86_400) as i64, secs % 86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}Z", rem / 3600, rem % 3600 / 60)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn formats_utc_timestamps() {
+        assert_eq!(super::utc(0), "1970-01-01 00:00Z");
+        assert_eq!(super::utc(1_797_505_800_000), "2026-12-17 11:10Z");
+    }
+}

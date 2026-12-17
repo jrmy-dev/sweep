@@ -1,0 +1,193 @@
+//! Running a tool's own cleaner (`uv cache prune`, `npm cache clean`, ...) without trusting the
+//! environment sweep happens to be started from.
+
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
+use std::time::{Duration, Instant};
+
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// What `CreateProcess` (or the `cmd.exe` wrapper std uses for batch files) can actually launch;
+/// PATHEXT usually also lists script types such as `.JS` or `.VBS`.
+const LAUNCHABLE: [&str; 4] = [".com", ".exe", ".bat", ".cmd"];
+
+/// `path` is the search path to use, normally the `PATH` sweep was started with.
+pub(crate) fn resolve_on(program: &str, path: &OsStr) -> Option<PathBuf> {
+    let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+    resolve(program, path, &pathext)
+}
+
+/// Absolute path of `program`, searched in the absolute entries of `path` only. Letting the OS or
+/// `cmd /C` do the lookup would try the current directory first, and the daemon's current
+/// directory is not a place to run code from.
+pub(crate) fn resolve(program: &str, path: &OsStr, pathext: &str) -> Option<PathBuf> {
+    if program.is_empty() || program.contains(['/', '\\', ':']) {
+        return None;
+    }
+    let names: Vec<String> = if cfg!(windows) {
+        let launchable = |ext: &&str| LAUNCHABLE.contains(&ext.to_lowercase().as_str());
+        pathext.split(';').filter(launchable).map(|ext| format!("{program}{ext}")).collect()
+    } else {
+        vec![program.to_owned()]
+    };
+    std::env::split_paths(path)
+        // An empty or relative entry means "relative to the current directory".
+        .filter(|dir| dir.is_absolute())
+        .find_map(|dir| names.iter().map(|name| dir.join(name)).find(|candidate| candidate.is_file()))
+}
+
+/// Whether a process of `program` exists right now: pruning a cache under a running install
+/// can remove what that install is about to link. `None` when the process table is unreadable.
+pub(crate) fn is_running(program: &str) -> Option<bool> {
+    let mut system = System::new().ok()?;
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+    );
+    // Our own process is always listed, so an empty table means the probe is broken.
+    if system.processes().is_empty() {
+        return None;
+    }
+    // Our own command line may name the tool (`sweep clean --approve "uv cache"`).
+    let own = std::process::id();
+    Some(system.processes().values().any(|p| p.pid().as_u32() != own && matches_tool(p.name(), p.cmd(), program)))
+}
+
+/// Launchers that work on the same cache as `program`: a running `uvx` or `npx` is installing
+/// into the very store `uv cache prune` or `npm cache clean` would empty.
+fn launchers(program: &str) -> &[&str] {
+    match program {
+        "uv" => &["uv", "uvx"],
+        "pnpm" => &["pnpm", "pnpx"],
+        "npm" => &["npm", "npx"],
+        "pip" => &["pip", "pip3"],
+        _ => &[],
+    }
+}
+
+/// npm and pnpm run as `node ...\npm-cli.js`, pip often as `python -m pip`: the executable name
+/// alone misses them, so the first arguments are checked too.
+fn matches_tool(name: &OsStr, cmd: &[OsString], program: &str) -> bool {
+    let names = launchers(program);
+    let names = if names.is_empty() { std::slice::from_ref(&program) } else { names };
+    let is_tool = |text: &OsStr| {
+        let stem = Path::new(text).file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+        names.iter().any(|name| stem.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with('-')))
+    };
+    is_tool(name) || cmd.iter().take(4).any(|arg| is_tool(arg))
+}
+
+/// Runs the cleaner to completion or kills it at `timeout`. `cwd` must be a directory sweep owns.
+pub(crate) fn run(program: &Path, args: &[String], cwd: &Path, timeout: Duration) -> Result<(), String> {
+    // A file rather than a pipe: nobody drains a pipe while we poll, and a full one blocks the child.
+    let log = cwd.join("cleaner-stderr.log");
+    let stderr = File::create(&log).map_err(|e| e.to_string())?;
+    let mut child = sweep_core::process::command(program)
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(stderr)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
+            Ok(None) => {
+                kill_tree(&mut child);
+                return Err(format!("timed out after {} s and was killed", timeout.as_secs()));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    if status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&std::fs::read(&log).unwrap_or_default()).trim().chars().take(500).collect::<String>();
+    Err(if stderr.is_empty() { status.to_string() } else { stderr })
+}
+
+/// Batch shims (`npm.cmd`) run the real tool as a grandchild, which `Child::kill` leaves alive.
+pub(crate) fn kill_tree(child: &mut Child) {
+    if cfg!(windows)
+        && let Some(root) = std::env::var_os("SystemRoot")
+    {
+        let _ = sweep_core::process::command(Path::new(&root).join("System32").join("taskkill.exe"))
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sweep-tool-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn matches_wrapped_tools_but_not_lookalikes() {
+        let cmd = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
+        assert!(matches_tool(OsStr::new("uv.exe"), &[], "uv"));
+        assert!(matches_tool(OsStr::new("node.exe"), &cmd(&["node", r"C:\n\node_modules\npm\bin\npm-cli.js", "i"]), "npm"));
+        assert!(matches_tool(OsStr::new("python.exe"), &cmd(&["python", "-m", "pip", "install", "x"]), "pip"));
+        assert!(!matches_tool(OsStr::new("uvicorn.exe"), &cmd(&["uvicorn", "app:app"]), "uv"));
+        assert!(matches_tool(OsStr::new("uvx.exe"), &cmd(&["uvx", "ruff"]), "uv"));
+        assert!(matches_tool(OsStr::new("node.exe"), &cmd(&["node", r"C:\n\node_modules\npm\bin\npx-cli.js", "x"]), "npm"));
+        assert!(matches_tool(OsStr::new("pnpx.cmd"), &[], "pnpm"));
+        assert!(matches_tool(OsStr::new("pip3.exe"), &[], "pip"));
+        assert!(!matches_tool(OsStr::new("npx.cmd"), &[], "pnpm"));
+        assert!(!matches_tool(OsStr::new("uvx.exe"), &[], "docker"));
+        assert!(!matches_tool(OsStr::new("node.exe"), &cmd(&["node", "server.js"]), "npm"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolves_on_absolute_path_entries_only_and_runs_with_a_timeout() {
+        let root = scratch("resolve");
+        let (bin, cwd) = (root.join("bin"), root.join("cwd"));
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&cwd).unwrap();
+        fs::write(bin.join("standin.cmd"), "@echo off\r\ncd > where.txt\r\nexit /b 0\r\n").unwrap();
+        fs::write(bin.join("standin.js"), "").unwrap();
+        fs::write(bin.join("failing.cmd"), "@echo boom 1>&2\r\n@exit /b 3\r\n").unwrap();
+        fs::write(bin.join("slow.cmd"), "@ping -n 30 127.0.0.1 > nul\r\n").unwrap();
+
+        let path = std::env::join_paths([PathBuf::from("."), PathBuf::new(), PathBuf::from("bin"), bin.clone()]).unwrap();
+        let pathext = ".JS;.COM;.EXE;.BAT;.CMD";
+        let found = resolve("standin", &path, pathext).unwrap();
+        assert_eq!(found, bin.join("standin.CMD"));
+        assert_eq!(resolve("standin", OsStr::new(".;bin"), pathext), None);
+        assert_eq!(resolve("missing", &path, pathext), None);
+        assert_eq!(resolve(r"bin\standin", &path, pathext), None);
+
+        run(&found, &[], &cwd, TIMEOUT).unwrap();
+        let ran_in = fs::read_to_string(cwd.join("where.txt")).unwrap();
+        assert!(ran_in.trim().eq_ignore_ascii_case(&cwd.to_string_lossy()), "{ran_in}");
+
+        assert_eq!(run(&bin.join("failing.cmd"), &[], &cwd, TIMEOUT).unwrap_err(), "boom");
+
+        let started = Instant::now();
+        let error = run(&bin.join("slow.cmd"), &[], &cwd, Duration::from_millis(300)).unwrap_err();
+        assert!(error.contains("timed out"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        fs::remove_dir_all(&root).unwrap();
+    }
+}

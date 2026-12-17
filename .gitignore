@@ -1,0 +1,5 @@
+/target
+node_modules
+
+# Source renders kept locally; the converted PNGs are what the project uses.
+/assets/brand/*.jpeg

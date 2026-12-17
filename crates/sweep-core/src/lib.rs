@@ -1,0 +1,117 @@
+//! Read-only detection of reclaimable disk space. Nothing in this crate deletes anything:
+//! acting on a candidate is the job of `sweep-actions`.
+
+pub mod candidate;
+pub mod disk;
+pub mod process;
+pub mod processes;
+pub mod rules;
+pub mod sessions;
+pub mod size;
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+pub use candidate::{Action, Candidate, Kind, Verdict};
+
+#[derive(Debug, Clone)]
+pub struct ScanConfig {
+    pub home: PathBuf,
+    pub local_app_data: PathBuf,
+    pub roaming_app_data: PathBuf,
+    /// Directories searched (shallowly) for git repositories.
+    pub repo_roots: Vec<PathBuf>,
+    pub worktree_min_age: Duration,
+    pub temp_min_age: Duration,
+    pub transcript_min_age: Duration,
+    /// How long a repository must have seen no git activity before its build artifacts are reported.
+    pub build_min_age: Duration,
+}
+
+impl ScanConfig {
+    pub fn from_env() -> Option<Self> {
+        let home = dirs::home_dir()?;
+        let local_app_data = dirs::data_local_dir()?;
+        let roaming_app_data = dirs::config_dir()?;
+        let extra_roots = std::env::var("SWEEP_REPO_ROOTS").unwrap_or_default();
+        let mut repo_roots: Vec<PathBuf> = ["Documents/Github", "source/repos", "code", "dev", "projects"]
+            .iter()
+            .map(|p| home.join(p))
+            .chain(split_roots(&extra_roots))
+            .filter(|p| p.is_dir())
+            .collect();
+        // A root listed twice would report each of its repositories twice.
+        repo_roots.sort();
+        repo_roots.dedup();
+        Some(Self {
+            home,
+            local_app_data,
+            roaming_app_data,
+            repo_roots,
+            worktree_min_age: Duration::from_secs(3 * 86_400),
+            temp_min_age: Duration::from_secs(7 * 86_400),
+            transcript_min_age: Duration::from_secs(14 * 86_400),
+            build_min_age: Duration::from_secs(30 * 86_400),
+        })
+    }
+}
+
+/// `SWEEP_REPO_ROOTS` is semicolon-separated on every platform, since `:` appears in Windows paths.
+fn split_roots(value: &str) -> impl Iterator<Item = PathBuf> + '_ {
+    value.split(';').map(str::trim).filter(|root| !root.is_empty()).map(PathBuf::from)
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct ScanReport {
+    pub candidates: Vec<Candidate>,
+    pub elapsed_ms: u64,
+    pub scanned_at_ms: u64,
+}
+
+pub fn scan(config: &ScanConfig) -> ScanReport {
+    let start = Instant::now();
+    let ((mut candidates, worktrees), builds) = rayon::join(
+        || rayon::join(|| rules::caches::scan(config), || rules::worktrees::scan(config)),
+        || rules::builds::scan(config),
+    );
+    candidates.extend(worktrees);
+    candidates.extend(builds);
+    candidates.retain(|c| c.bytes > 0);
+    // Approvals name a candidate by its label, so two candidates must never share one
+    // (same folder name in two repositories, for instance): the path settles it.
+    let mut seen = std::collections::HashMap::<String, usize>::new();
+    for candidate in &candidates {
+        *seen.entry(candidate.label.to_lowercase()).or_default() += 1;
+    }
+    for candidate in &mut candidates {
+        if seen[&candidate.label.to_lowercase()] > 1 {
+            candidate.label = format!("{} [{}]", candidate.label, candidate.path.display());
+        }
+    }
+    // Rules build paths from forward-slash literals and git prints forward slashes;
+    // re-collecting the components gives every path the platform's separator.
+    for candidate in &mut candidates {
+        candidate.path = candidate.path.components().collect();
+    }
+    candidates.sort_by_key(|c| std::cmp::Reverse(c.bytes));
+    ScanReport { candidates, elapsed_ms: start.elapsed().as_millis() as u64, scanned_at_ms: now_millis() }
+}
+
+pub fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splits_extra_repo_roots_on_semicolons() {
+        let roots: Vec<PathBuf> = split_roots(r"C:\work; D:\src;;").collect();
+        assert_eq!(roots, [PathBuf::from(r"C:\work"), PathBuf::from(r"D:\src")]);
+        assert_eq!(split_roots("").count(), 0);
+    }
+}
