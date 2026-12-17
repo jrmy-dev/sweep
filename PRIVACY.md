@@ -49,7 +49,7 @@ The app loads its interface and fonts from its own bundle and does not contact a
 
 Through sweep itself, nothing. sweep does not send data to its author or to anyone else.
 
-Tools that sweep runs on your behalf (`uv cache prune`, `pnpm store prune`, `git worktree remove`, and for review items you approve `npm cache clean`, `pip cache purge`, `docker image prune`, `docker builder prune`) are your own installed tools and behave as they normally do.
+Tools that sweep runs on your behalf (`uv cache prune`, `pnpm store prune`, `git worktree remove`, and for review items you approve `npm cache clean`, `pip cache purge`, `docker image prune`, `docker builder prune`, and `docker desktop stop`, `diskpart` and `docker desktop start` to compact Docker's data disk) are your own installed tools and behave as they normally do.
 
 ## AI agents you connect
 

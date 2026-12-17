@@ -243,21 +243,26 @@ fn after_clean(candidates: &mut Vec<Candidate>, acted: &[&str], measure: impl Fn
         if !acted.contains(&c.label.as_str()) {
             return true;
         }
-        if !matches!(c.action, Action::RunCommand { .. }) {
-            // Quarantined items and removed worktrees are gone from their original place.
-            return false;
-        }
-        if c.kind == Kind::VirtualDisk {
+        match c.action {
             // The size of the disk says nothing about what is left to prune inside it.
-            pruned.push((c.path.clone(), c.bytes));
-            return false;
+            Action::RunCommand { .. } if c.kind == Kind::VirtualDisk => {
+                pruned.push((c.path.clone(), c.bytes));
+                false
+            }
+            // A cleaned cache and a compacted disk are still there, smaller.
+            Action::RunCommand { .. } | Action::CompactDisk => {
+                c.bytes = measure(&c.path);
+                c.bytes > 0
+            }
+            // Quarantined items and removed worktrees are gone from their original place.
+            _ => false,
         }
-        c.bytes = measure(&c.path);
-        c.bytes > 0
     });
-    // What a prune freed inside a disk is now for compacting that disk to hand back.
+    // What a prune freed inside a disk is now for compacting that disk to hand back, unless
+    // this very run compacted it: it was measured after the fact above.
     for (path, bytes) in pruned {
-        if let Some(disk) = candidates.iter_mut().find(|c| c.path == path && matches!(c.action, Action::Manual { .. })) {
+        let waiting = |c: &&mut Candidate| c.path == path && c.action == Action::CompactDisk && !acted.contains(&c.label.as_str());
+        if let Some(disk) = candidates.iter_mut().find(waiting) {
             disk.bytes += bytes;
         }
     }
@@ -529,8 +534,7 @@ mod tests {
             action: Action::RunCommand { program: "tool".into(), args: Vec::new() },
             ..candidate(label, Verdict::Review)
         };
-        let compact = Action::Manual { hint: "compact".into() };
-        let disk = Candidate { kind: Kind::VirtualDisk, path: "disk".into(), bytes: 300, action: compact, ..candidate("Docker data disk", Verdict::Review) };
+        let disk = Candidate { kind: Kind::VirtualDisk, path: "disk".into(), bytes: 300, action: Action::CompactDisk, ..candidate("Docker data disk", Verdict::Review) };
         let moved = Candidate { path: "repo/target".into(), action: Action::QuarantinePath, ..candidate("target (repo)", Verdict::Review) };
         let mut found = vec![
             cleaner("Docker unused images", Kind::VirtualDisk, "disk", 600),
@@ -545,6 +549,11 @@ mod tests {
         let rows: Vec<(&str, u64)> = found.iter().map(|c| (c.label.as_str(), c.bytes)).collect();
         // The pruned images became space to compact; the row beside them on the same disk stays.
         assert_eq!(rows, [("Docker build cache", 100), ("Docker data disk", 900), ("uv cache", 20)]);
+
+        // Pruned and compacted in one run: the disk is measured again, and nothing is added to it.
+        after_clean(&mut found, &["Docker build cache", "Docker data disk"], |_| 250);
+        let rows: Vec<(&str, u64)> = found.iter().map(|c| (c.label.as_str(), c.bytes)).collect();
+        assert_eq!(rows, [("Docker data disk", 250), ("uv cache", 20)]);
     }
 
     fn entry(action: &str, outcome: Outcome, quarantined_at: Option<&str>) -> Entry {

@@ -8,7 +8,7 @@ It comes as a command-line program (`sweep.exe`) and a desktop app that sits in 
 PS C:\Users\dev> sweep scan
 ≤  43.2 GB  safe    uv cache  —  Prune drops unused entries; files hard-linked into environments free nothing
                     C:\Users\dev\AppData\Local\uv\cache
-≤  36.5 GB  review  Docker data disk  —  Virtual disk never shrinks on its own: prune, then compact
+≤  36.5 GB  review  Docker data disk  —  Virtual disk never shrinks on its own; compacting it stops Docker and its containers meanwhile, and asks for administrator rights
                     C:\Users\dev\AppData\Local\Docker\wsl\disk
    22.7 GB  review  Android emulator images  —  Each virtual device holds several GB
                     C:\Users\dev\.android\avd
@@ -85,7 +85,7 @@ Moving a folder to quarantine frees nothing by itself: the space is released whe
 | Caches with a full-wipe cleaner | npm cache, pip cache | `review`, approvable (a full wipe can break a running install) |
 | Other tool caches | Gradle, Cargo registry, JetBrains, Playwright and Puppeteer browsers, Hugging Face and Ollama models, Bun, NuGet, Go build cache, Android emulator and system images | `review`, manual hint only |
 | Docker | Unused images, build cache | `review`, approvable, through `docker image prune --all` and `docker builder prune`, always on Docker Desktop's own engine. Containers and volumes are never touched, and sweep never runs `docker system prune`. Only listed while Docker is running; the space stays inside the data disk until that disk is compacted |
-| Virtual disks | Docker data disk | `review`, by hand only: compacting needs an administrator terminal and sweep never asks for elevation, so the hint gives the `diskpart` steps |
+| Virtual disks | Docker data disk | `review`, approvable from a run you start yourself, never in the background: see [Compacting Docker's data disk](#compacting-dockers-data-disk) |
 | Virtual disks | WSL distribution disks | `review`, manual hint only |
 | Agent data | Claude Code session history and regenerable data folders, Codex session history, claude-mem database | `review`, manual hint only; memory folders are never counted |
 | Editor state | VS Code and Cursor workspace storage untouched for 30 days | `review`, manual hint only |
@@ -114,6 +114,19 @@ Repositories are searched one level deep in `Documents\Github`, `source\repos`, 
 | `sweep config` | Prints the path of the settings file and the settings in use. |
 
 `--approve` takes the whole label exactly as the scan prints it, case-insensitively: `--approve "npm cache"`. A build folder is labelled with its name and its project, as in `--approve "node_modules (web-app)"` or `--approve "target (mono/api)"`; when two candidates would share a label, the path is appended to both. A fragment matches nothing. The dry run ends with the list of review candidates that can be approved, each with the flag to copy. `keep` candidates and candidates with only a manual hint are never included, whatever is passed.
+
+## Compacting Docker's data disk
+
+Docker Desktop keeps images, containers and volumes in one virtual disk, `docker_data.vhdx`. The file grows when needed and never shrinks: what `docker image prune` frees stays inside it until the disk is compacted. Compacting is the only thing sweep does that needs administrator rights, so it only happens when you approve `Docker data disk` in a run you started yourself (`sweep clean --apply --approve "Docker data disk"`, or the app). The background loop never does it.
+
+What happens, in order:
+
+1. Docker Desktop is stopped with `docker desktop stop`, and with it every running container.
+2. sweep waits until nothing has the disk open. If another WSL distribution keeps it open, the run fails and says so; sweep never runs `wsl --shutdown` for you.
+3. Windows asks for administrator rights, for `cmd.exe` (Windows Command Processor). It runs two `diskpart` commands, `select vdisk` and `compact vdisk`, on that one file. The commands are fixed in the command line: there is no script file that another program could change.
+4. Docker Desktop is started again, whether the compaction worked, failed or was declined.
+
+The journal records what the file actually lost. To do it by hand instead: quit Docker Desktop, run `wsl --shutdown`, then in an administrator terminal start `diskpart` and enter `select vdisk file="%LOCALAPPDATA%\Docker\wsl\disk\docker_data.vhdx"` with the path written out in full, then `compact vdisk`.
 
 ## Desktop app
 

@@ -61,6 +61,7 @@ export default {
   'candidates.freed': '已释放 {size}',
   'candidates.quarantined': '{size} 已移入隔离区',
   'candidates.stillOnDisk': '隔离的项目仍占用磁盘空间，直到你在“隔离区”中删除它们或它们过期。',
+  'candidates.stopsDocker': '压缩时会停止 Docker Desktop 及其容器，随后 Windows 会请求管理员权限',
 
   'history.filter': '按触发方式筛选',
   'history.when': '时间',

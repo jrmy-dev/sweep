@@ -1,8 +1,7 @@
 //! Docker Desktop: what its own prune commands would drop, and the virtual disk it all lives in.
 
-use std::fs;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -27,8 +26,15 @@ struct Reclaimable {
     build_cache: u64,
 }
 
+/// The folder of Docker Desktop's data disk, and the disk in it.
+pub fn data_disk(config: &ScanConfig) -> (PathBuf, PathBuf) {
+    let folder = config.local_app_data.join("Docker").join("wsl").join("disk");
+    let file = folder.join("docker_data.vhdx");
+    (folder, file)
+}
+
 pub fn scan(config: &ScanConfig) -> Vec<Candidate> {
-    let disk = config.local_app_data.join("Docker").join("wsl").join("disk");
+    let (disk, _) = data_disk(config);
     // Docker is only asked when its data disk is there: without one there is nothing to hand back.
     if !disk.is_dir() {
         return Vec::new();
@@ -51,13 +57,6 @@ fn candidates(disk: &Path, reclaimable: Option<Reclaimable>) -> Vec<Candidate> {
         reason: reason.into(),
         action: Action::RunCommand { program: "docker".into(), args: ENGINE.iter().chain(args).map(|arg| (*arg).into()).collect() },
     };
-    let file = fs::read_dir(disk)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .find(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("vhdx")))
-        .unwrap_or_else(|| disk.join("docker_data.vhdx"));
     vec![
         // Never `docker system prune`: that also drops stopped containers and what they hold.
         // Neither command below touches a container or a volume.
@@ -81,14 +80,8 @@ fn candidates(disk: &Path, reclaimable: Option<Reclaimable>) -> Vec<Candidate> {
             bytes: dir_size(disk).saturating_sub(images.saturating_add(build_cache)),
             exact: false,
             verdict: Verdict::Review,
-            reason: "Virtual disk never shrinks on its own: prune, then compact".into(),
-            // Compacting needs an administrator, and sweep never asks for elevation.
-            action: Action::Manual {
-                hint: format!(
-                    "Quit Docker Desktop and run `wsl --shutdown`; then, in an administrator terminal, start `diskpart` and enter `select vdisk file=\"{}\"`, `attach vdisk readonly`, `compact vdisk`, `detach vdisk`; start Docker Desktop again",
-                    file.display()
-                ),
-            },
+            reason: "Virtual disk never shrinks on its own; compacting it stops Docker and its containers meanwhile, and asks for administrator rights".into(),
+            action: Action::CompactDisk,
         },
     ]
 }
@@ -164,7 +157,7 @@ fn parse_size(text: &str) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::fs;
 
     use super::*;
 
@@ -228,9 +221,8 @@ mod tests {
         // Always Docker Desktop's engine, never the one the user's shell happens to point to.
         assert_eq!(args("Docker unused images"), "--context desktop-linux image prune --all --force");
         assert_eq!(args("Docker build cache"), "--context desktop-linux builder prune --force");
-        // Compacting needs an administrator: it is described, with the real file, never run.
-        let Action::Manual { hint } = &row("Docker data disk").action else { panic!() };
-        assert!(hint.contains(&format!("select vdisk file=\"{}\"", disk.0.join("docker_data.vhdx").display())), "{hint}");
+        // Never on a verdict: compacting is approved by name, like every other row here.
+        assert_eq!(row("Docker data disk").action, Action::CompactDisk);
     }
 
     #[test]

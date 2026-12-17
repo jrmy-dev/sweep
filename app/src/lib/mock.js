@@ -12,12 +12,13 @@ const command = { type: 'run_command' };
 const worktree = { type: 'git_worktree_remove' };
 const stale = { type: 'quarantine_stale_children' };
 const whole = { type: 'quarantine_path' };
+const compact = { type: 'compact_disk' };
 const manual = (hint) => ({ type: 'manual', hint });
 
 let candidates = [
   c('uv cache', 'C:\\Users\\dev\\AppData\\Local\\uv\\cache', 43.2 * GB, false, 'safe', 'Prune drops unused entries; files hard-linked into environments free nothing', command),
   c('Docker unused images', 'C:\\Users\\dev\\AppData\\Local\\Docker\\wsl\\disk', 20.1 * GB, false, 'review', 'No container uses these images; locally built ones must be rebuilt, and the space returns to Windows only once the data disk is compacted', command),
-  c('Docker data disk', 'C:\\Users\\dev\\AppData\\Local\\Docker\\wsl\\disk', 16.4 * GB, false, 'review', 'Virtual disk never shrinks on its own: prune, then compact', manual('Quit Docker Desktop and run `wsl --shutdown`; then, in an administrator terminal, start `diskpart` and enter `select vdisk file="C:\\Users\\dev\\AppData\\Local\\Docker\\wsl\\disk\\docker_data.vhdx"`, `attach vdisk readonly`, `compact vdisk`, `detach vdisk`; start Docker Desktop again')),
+  c('Docker data disk', 'C:\\Users\\dev\\AppData\\Local\\Docker\\wsl\\disk', 16.4 * GB, false, 'review', 'Virtual disk never shrinks on its own; compacting it stops Docker and its containers meanwhile, and asks for administrator rights', compact),
   c('Android emulator images', 'C:\\Users\\dev\\.android\\avd', 22.7 * GB, true, 'review', 'Each virtual device holds several GB', manual('Delete the devices you no longer use in the Android Studio Device Manager.')),
   c('JetBrains caches', 'C:\\Users\\dev\\AppData\\Local\\JetBrains', 12.3 * GB, false, 'review', 'Includes caches of IDE versions that may be uninstalled', manual('Remove the folders of IDE versions that are no longer installed.')),
   c('target (ledger-cli)', 'C:\\Users\\dev\\Documents\\Github\\ledger-cli\\target', 6.4 * GB, true, 'review', 'Ignored by git, in a repository with no commit or git activity for 30 days; the next build or install recreates it', whole),

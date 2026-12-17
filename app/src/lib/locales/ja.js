@@ -61,6 +61,7 @@ export default {
   'candidates.freed': '{size} を解放',
   'candidates.quarantined': '{size} を隔離に移動',
   'candidates.stillOnDisk': '隔離した項目は、「隔離」で削除するか期限が切れるまでディスク容量を使用します。',
+  'candidates.stopsDocker': '圧縮中は Docker Desktop とコンテナが停止し、その後 Windows が管理者権限を求めます',
 
   'history.filter': 'トリガーで絞り込む',
   'history.when': '日時',

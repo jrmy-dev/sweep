@@ -378,6 +378,7 @@ dependencies = [
  "sweep-core",
  "sysinfo",
  "toml",
+ "windows-sys",
 ]
 
 [[package]]

@@ -1,0 +1,367 @@
+//! Compacting Docker Desktop's data disk. The file never shrinks on its own: what a prune frees
+//! stays inside it until `diskpart` compacts it, which only an administrator may do and only
+//! while nothing has the disk open.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use sweep_core::rules::docker;
+use sweep_core::size::is_reparse_point;
+use sweep_core::{Candidate, ScanConfig};
+
+use crate::clean::Run;
+use crate::journal::{self, Outcome};
+use crate::{elevate, tool};
+
+const DOCKER_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// The WSL virtual machine lets go of the disk about a minute after its last distribution stops.
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(150);
+
+/// The machine's side of a compaction, injected so that a test never stops Docker or raises a prompt.
+pub(crate) trait Host {
+    /// `None` when the process table could not be read.
+    fn docker_running(&self) -> Option<bool>;
+    fn stop_docker(&self) -> Result<(), String>;
+    /// Waits for whatever holds the disk to let go of it; false if it never did.
+    fn wait_released(&self, file: &Path) -> bool;
+    /// Raises the administrator prompt, then compacts.
+    fn compact(&self, file: &Path) -> Result<(), String>;
+    fn start_docker(&self) -> Result<(), String>;
+}
+
+struct Machine {
+    docker: PathBuf,
+    /// A directory sweep owns, for the command-line client to run in.
+    cwd: PathBuf,
+}
+
+impl Machine {
+    fn desktop(&self, verb: &str) -> Result<(), String> {
+        tool::run(&self.docker, &["desktop".to_owned(), verb.to_owned()], &self.cwd, DOCKER_TIMEOUT).map(drop)
+    }
+}
+
+impl Host for Machine {
+    fn docker_running(&self) -> Option<bool> {
+        tool::docker_desktop_running()
+    }
+
+    fn stop_docker(&self) -> Result<(), String> {
+        self.desktop("stop")
+    }
+
+    fn wait_released(&self, file: &Path) -> bool {
+        let deadline = Instant::now() + RELEASE_TIMEOUT;
+        while !is_released(file) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        true
+    }
+
+    fn compact(&self, file: &Path) -> Result<(), String> {
+        let system = elevate::system_dir().ok_or("the Windows system folder could not be located")?;
+        let parameters = command_line(file, &system.join("diskpart.exe")).ok_or(UNSAFE_PATH)?;
+        match elevate::run(&system.join("cmd.exe"), &parameters)? {
+            0 => Ok(()),
+            code => Err(format!("diskpart ended with code {code}")),
+        }
+    }
+
+    fn start_docker(&self) -> Result<(), String> {
+        self.desktop("start")
+    }
+}
+
+/// Opening the file while refusing to share it only succeeds when nobody else has it open.
+fn is_released(file: &Path) -> bool {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0);
+    }
+    options.open(file).is_ok()
+}
+
+const UNSAFE_PATH: &str = "the path of the disk holds characters that cannot be passed to diskpart safely; compact it by hand";
+
+/// What the elevated `cmd.exe` is given: two diskpart commands piped into `consumer`. There is no
+/// script file on purpose, since a file that an unelevated program can rewrite must never decide
+/// what an administrator runs. `None` for a path that would need quoting tricks to get through.
+fn command_line(file: &Path, consumer: &Path) -> Option<String> {
+    let plain = |text: &str| text.chars().all(|c| c.is_ascii_alphanumeric() || " \\:._-".contains(c));
+    let (file, consumer) = (file.to_str().filter(|f| plain(f))?, consumer.to_str().filter(|c| plain(c))?);
+    // A detached disk compacts as it is: nothing is attached, so nothing can be left attached.
+    Some(format!(r#"/d /s /c "(echo select vdisk file="{file}"&echo compact vdisk)|"{consumer}"""#))
+}
+
+/// Only ever called for an approved candidate of a run that a person started.
+pub(crate) fn run(run: &mut Run, config: &ScanConfig, candidate: &Candidate) -> io::Result<()> {
+    let Some(docker) = run.resolve("docker") else {
+        return run.skip(candidate, "docker was not found on PATH".into());
+    };
+    let host = Machine { docker, cwd: run.state.root.clone() };
+    compact(run, config, candidate, &host)
+}
+
+pub(crate) fn compact(run: &mut Run, config: &ScanConfig, candidate: &Candidate, host: &dyn Host) -> io::Result<()> {
+    // Worked out again rather than taken from the candidate, which comes from a report on disk.
+    let (folder, file) = docker::data_disk(config);
+    if candidate.path != folder {
+        return run.skip(candidate, "not Docker Desktop's data disk".into());
+    }
+    if !fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file() && !is_reparse_point(&meta)) {
+        return run.skip(candidate, "the data disk was not found where Docker Desktop keeps it".into());
+    }
+    // Checked before Docker is stopped for nothing.
+    if command_line(&file, Path::new("diskpart.exe")).is_none() {
+        return run.skip(candidate, UNSAFE_PATH.into());
+    }
+    let Some(was_running) = host.docker_running() else {
+        return run.skip(candidate, "could not read the process table".into());
+    };
+    let size = |file: &Path| fs::metadata(file).map_or(0, |meta| meta.len());
+    let before = size(&file);
+
+    let mut entry = run.entry(candidate, file.clone(), 0, Outcome::Pending);
+    entry.note = was_running.then(|| "Docker Desktop is stopped meanwhile: start it again if this run never finished".into());
+    journal::append(run.state, &entry)?;
+
+    let compacted = (|| {
+        if was_running {
+            host.stop_docker().map_err(|e| format!("Docker Desktop did not stop: {e}"))?;
+        }
+        if !host.wait_released(&file) {
+            // Not ended for the user: `wsl --shutdown` would also stop distributions that are not Docker's.
+            return Err("the disk is still in use; another WSL distribution may keep it open (`wsl --shutdown` ends them all), then try again".into());
+        }
+        host.compact(&file)
+    })();
+    // Docker comes back whatever happened, a declined prompt included.
+    let restarted = if was_running { host.start_docker() } else { Ok(()) };
+
+    // Measured rather than trusted: how much comes back depends on what Docker discarded inside.
+    entry.bytes = before.saturating_sub(size(&file));
+    entry.note = restarted.err().map(|e| format!("Docker Desktop did not start again, start it by hand: {e}"));
+    entry.outcome = match compacted {
+        Ok(()) => Outcome::Done,
+        Err(error) => Outcome::Failed { error },
+    };
+    run.record(entry)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use sweep_core::{Action, Kind, Verdict};
+
+    use super::*;
+    use crate::journal::Trigger;
+    use crate::State;
+
+    /// A Docker that is never there: every step is recorded, and the "compaction" halves the file.
+    struct Fake {
+        running: Option<bool>,
+        stops: bool,
+        released: bool,
+        compacts: Result<(), String>,
+        starts: bool,
+        steps: RefCell<Vec<&'static str>>,
+    }
+
+    impl Fake {
+        fn working() -> Self {
+            Self { running: Some(true), stops: true, released: true, compacts: Ok(()), starts: true, steps: RefCell::default() }
+        }
+
+        fn step(&self, name: &'static str, ok: bool) -> Result<(), String> {
+            self.steps.borrow_mut().push(name);
+            if ok { Ok(()) } else { Err(format!("{name} failed")) }
+        }
+    }
+
+    impl Host for Fake {
+        fn docker_running(&self) -> Option<bool> {
+            self.running
+        }
+
+        fn stop_docker(&self) -> Result<(), String> {
+            self.step("stop", self.stops)
+        }
+
+        fn wait_released(&self, _file: &Path) -> bool {
+            self.step("wait", true).is_ok() && self.released
+        }
+
+        fn compact(&self, file: &Path) -> Result<(), String> {
+            self.steps.borrow_mut().push("compact");
+            if self.compacts.is_ok() {
+                fs::write(file, [0u8; 400]).unwrap();
+            }
+            self.compacts.clone()
+        }
+
+        fn start_docker(&self) -> Result<(), String> {
+            self.step("start", self.starts)
+        }
+    }
+
+    /// A data disk of 1000 bytes under a `LOCALAPPDATA` of its own, with the candidate for it.
+    struct Fixture {
+        root: PathBuf,
+        state: State,
+        config: ScanConfig,
+        candidate: Candidate,
+    }
+
+    impl Fixture {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("sweep-compact-{}-{name}", std::process::id()));
+            // `create_dir` fails on an existing directory, so cleanup can never hit foreign data.
+            fs::create_dir(&root).unwrap();
+            let config = ScanConfig { local_app_data: root.join("local"), ..ScanConfig::from_env().unwrap() };
+            let (folder, file) = docker::data_disk(&config);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(&file, [0u8; 1000]).unwrap();
+            let candidate = Candidate {
+                kind: Kind::VirtualDisk,
+                label: "Docker data disk".into(),
+                path: folder,
+                bytes: 1000,
+                exact: false,
+                verdict: Verdict::Review,
+                reason: String::new(),
+                action: Action::CompactDisk,
+            };
+            Self { state: State { root: root.join("state") }, root, config, candidate }
+        }
+
+        fn compact(&self, host: &Fake) -> journal::Entry {
+            let mut run = Run::for_test(&self.state, Trigger::Manual);
+            compact(&mut run, &self.config, &self.candidate, host).unwrap();
+            run.entries.remove(0)
+        }
+
+        fn journal(&self) -> Vec<Outcome> {
+            journal::read_all(&self.state).unwrap().into_iter().map(|e| e.outcome).collect()
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn stops_docker_compacts_and_starts_it_again_with_the_measured_gain() {
+        let fx = Fixture::new("flow");
+        let host = Fake::working();
+        let done = fx.compact(&host);
+        assert_eq!(*host.steps.borrow(), ["stop", "wait", "compact", "start"]);
+        assert_eq!((&done.outcome, done.bytes, done.action.as_str(), done.note.as_deref()), (&Outcome::Done, 600, "compact_disk", None));
+        assert_eq!(done.path, docker::data_disk(&fx.config).1);
+        // Write-ahead: the intent, with how to recover, is on disk before Docker is touched.
+        let journaled = journal::read_all(&fx.state).unwrap();
+        assert_eq!(journaled.iter().map(|e| &e.outcome).collect::<Vec<_>>(), [&Outcome::Pending, &Outcome::Done]);
+        assert!(journaled[0].note.as_deref().is_some_and(|note| note.contains("start it again")));
+    }
+
+    #[test]
+    fn docker_comes_back_after_every_failure() {
+        let declined = Err("the administrator prompt was declined".to_owned());
+        let cases = [
+            (Fake { compacts: declined, ..Fake::working() }, vec!["stop", "wait", "compact", "start"], "declined"),
+            (Fake { released: false, ..Fake::working() }, vec!["stop", "wait", "start"], "still in use"),
+            (Fake { stops: false, ..Fake::working() }, vec!["stop", "start"], "did not stop"),
+        ];
+        for (index, (host, steps, error)) in cases.into_iter().enumerate() {
+            let fx = Fixture::new(&format!("failure-{index}"));
+            let failed = fx.compact(&host);
+            assert_eq!(*host.steps.borrow(), steps);
+            assert!(matches!(&failed.outcome, Outcome::Failed { error: e } if e.contains(error)), "{failed:?}");
+            assert_eq!(failed.bytes, 0);
+            assert_eq!(fs::metadata(docker::data_disk(&fx.config).1).unwrap().len(), 1000);
+            assert_eq!(fx.journal().len(), 2);
+        }
+    }
+
+    #[test]
+    fn a_docker_that_was_stopped_stays_stopped_and_one_that_will_not_start_is_reported() {
+        let fx = Fixture::new("stopped");
+        let host = Fake { running: Some(false), ..Fake::working() };
+        assert_eq!(fx.compact(&host).outcome, Outcome::Done);
+        assert_eq!(*host.steps.borrow(), ["wait", "compact"]);
+
+        let fx = Fixture::new("no-restart");
+        let done = fx.compact(&Fake { starts: false, ..Fake::working() });
+        // The compaction itself worked: the result says so, and the note says what is left to do.
+        assert_eq!((&done.outcome, done.bytes), (&Outcome::Done, 600));
+        assert!(done.note.as_deref().is_some_and(|note| note.contains("start it by hand")), "{:?}", done.note);
+    }
+
+    #[test]
+    fn nothing_is_stopped_when_a_check_cannot_run_or_the_disk_is_not_dockers() {
+        let fx = Fixture::new("gates");
+        let skipped = |fx: &Fixture, host: &Fake, reason: &str| {
+            let entry = fx.compact(host);
+            assert!(matches!(&entry.outcome, Outcome::Skipped { reason: r } if r.contains(reason)), "{entry:?}");
+            assert!(host.steps.borrow().is_empty());
+        };
+        skipped(&fx, &Fake { running: None, ..Fake::working() }, "process table");
+
+        // A candidate naming any other folder, as a tampered report could.
+        let elsewhere = Fixture { candidate: Candidate { path: fx.root.join("other"), ..fx.candidate.clone() }, root: fx.root.join("unused"), state: fx.state.clone(), config: fx.config.clone() };
+        skipped(&elsewhere, &Fake::working(), "not Docker Desktop's data disk");
+
+        fs::remove_file(docker::data_disk(&fx.config).1).unwrap();
+        skipped(&fx, &Fake::working(), "was not found");
+        // Skips leave no intent behind.
+        assert!(fx.journal().iter().all(|outcome| matches!(outcome, Outcome::Skipped { .. })));
+    }
+
+    #[test]
+    fn only_plain_paths_reach_the_elevated_command_line() {
+        let line = command_line(Path::new(r"C:\Users\some one\AppData\Local\Docker\wsl\disk\docker_data.vhdx"), Path::new(r"C:\Windows\System32\diskpart.exe"));
+        assert_eq!(
+            line.as_deref(),
+            Some(r#"/d /s /c "(echo select vdisk file="C:\Users\some one\AppData\Local\Docker\wsl\disk\docker_data.vhdx"&echo compact vdisk)|"C:\Windows\System32\diskpart.exe"""#)
+        );
+        for hostile in [r#"C:\a"&calc&".vhdx"#, r"C:\a&b\d.vhdx", r"C:\%TEMP%\d.vhdx", r"C:\a)b\d.vhdx", r"C:\a^b\d.vhdx", "C:\\a\nb\\d.vhdx", r"C:\é\d.vhdx", r"C:\a|b\d.vhdx"] {
+            assert_eq!(command_line(Path::new(hostile), Path::new("diskpart.exe")), None, "{hostile}");
+            assert_eq!(command_line(Path::new(r"C:\d.vhdx"), Path::new(hostile)), None, "{hostile}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_command_line_feeds_exactly_two_diskpart_commands() {
+        use std::os::windows::process::CommandExt;
+
+        let system = elevate::system_dir().unwrap();
+        // `sort` stands in for diskpart and prints what it was fed. Never elevated.
+        let line = command_line(Path::new(r"C:\some folder\docker_data.vhdx"), &system.join("sort.exe")).unwrap();
+        let out = std::process::Command::new(system.join("cmd.exe")).raw_arg(&line).output().unwrap();
+        let fed: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().map(|l| l.trim().to_owned()).collect();
+        assert_eq!(fed, ["compact vdisk", r#"select vdisk file="C:\some folder\docker_data.vhdx""#]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_disk_someone_holds_open_is_not_released() {
+        let fx = Fixture::new("held");
+        let file = docker::data_disk(&fx.config).1;
+        assert!(is_released(&file));
+        let held = fs::File::open(&file).unwrap();
+        assert!(!is_released(&file));
+        drop(held);
+        assert!(is_released(&file));
+    }
+}

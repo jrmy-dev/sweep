@@ -35,6 +35,8 @@ pub enum Action {
     QuarantineStaleChildren { min_age_secs: u64 },
     /// Move the candidate's own path into the quarantine as a single item.
     QuarantinePath,
+    /// Compact Docker Desktop's data disk in place. The one action that needs an administrator.
+    CompactDisk,
     Manual { hint: String },
 }
 

@@ -9,7 +9,7 @@ use sweep_core::size::dir_size;
 use sweep_core::{Action, Candidate, ScanConfig, Verdict};
 
 use crate::journal::{self, Entry, Outcome, Trigger};
-use crate::{Lock, State, now_millis, quarantine, tool};
+use crate::{Lock, State, compact, now_millis, quarantine, tool};
 
 /// Window in which a cleaner is not run again and a failed item is not retried.
 pub(crate) const RETRY_AFTER_MS: u64 = 24 * 3600 * 1000;
@@ -71,6 +71,9 @@ pub(crate) fn apply_locked(
     let recent = journal::read_all(state)?.into_iter().filter(|e| e.at_ms >= cutoff).collect();
     let tool_path = std::env::var_os("PATH");
     let mut run = Run { state, id: lock.next_run_id()?, trigger, recent, entries: Vec::new(), budget, tool_path };
+    // A disk is compacted last, once everything else has freed what it can inside it.
+    let mut candidates = candidates.to_vec();
+    candidates.sort_by_key(|c| c.action == Action::CompactDisk);
     for candidate in candidates {
         let approved = is_approved(candidate, approve);
         if candidate.verdict == Verdict::Safe || approved {
@@ -96,7 +99,7 @@ pub(crate) struct Run<'a> {
     tool_path: Option<OsString>,
 }
 
-impl Run<'_> {
+impl<'a> Run<'a> {
     pub fn entry(&self, candidate: &Candidate, path: PathBuf, bytes: u64, outcome: Outcome) -> Entry {
         Entry {
             at_ms: now_millis(),
@@ -126,7 +129,17 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn skip(&mut self, candidate: &Candidate, reason: String) -> io::Result<()> {
+    /// Where `program` is on the search path this run was started with.
+    pub(crate) fn resolve(&self, program: &str) -> Option<PathBuf> {
+        self.tool_path.as_deref().and_then(|path| tool::resolve_on(program, path))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(state: &'a State, trigger: Trigger) -> Self {
+        Self { state, id: "1".into(), trigger, recent: Vec::new(), entries: Vec::new(), budget: 0, tool_path: None }
+    }
+
+    pub(crate) fn skip(&mut self, candidate: &Candidate, reason: String) -> io::Result<()> {
         let entry = self.entry(candidate, candidate.path.clone(), 0, Outcome::Skipped { reason });
         self.record(entry)
     }
@@ -152,6 +165,10 @@ fn execute(run: &mut Run, config: &ScanConfig, candidate: &Candidate, approved: 
         // Never on a verdict alone: a person decides for each directory.
         Action::QuarantinePath if approved => quarantine_path(run, config, candidate),
         Action::QuarantinePath => run.skip(candidate, "needs an explicit approval".into()),
+        // It stops Docker and raises an administrator prompt: only for a person who asked for
+        // it by name and is there to answer, never from a background pass.
+        Action::CompactDisk if approved && run.trigger == Trigger::Manual => compact::run(run, config, candidate),
+        Action::CompactDisk => run.skip(candidate, "needs an explicit approval, from a run started by hand".into()),
         Action::Manual { hint } => run.skip(candidate, hint.clone()),
     }
 }
@@ -163,7 +180,7 @@ fn run_cleaner(run: &mut Run, candidate: &Candidate, program: &str, args: &[Stri
     if run.recently(&candidate.path, ran) {
         return run.skip(candidate, "this cleaner already ran in the last 24 h".into());
     }
-    let Some(executable) = run.tool_path.as_deref().and_then(|path| tool::resolve_on(program, path)) else {
+    let Some(executable) = run.resolve(program) else {
         return run.skip(candidate, format!("{program} was not found on PATH"));
     };
     // The budget does not gate a cleaner: a prune is all or nothing and frees only what nothing
@@ -253,6 +270,7 @@ fn action_name(action: &Action) -> &'static str {
         Action::RunCommand { .. } => "run_tool_cleaner",
         Action::GitWorktreeRemove { .. } => "git_worktree_remove",
         Action::QuarantineStaleChildren { .. } | Action::QuarantinePath => "quarantine",
+        Action::CompactDisk => "compact_disk",
         Action::Manual { .. } => "manual",
     }
 }
@@ -941,6 +959,33 @@ mod tests {
         let noted: Vec<&str> = journaled.iter().filter(|e| e.outcome == Outcome::Done).map(|e| e.label.as_str()).collect();
         assert_eq!(noted, ["images", "build cache"]);
         assert!(journaled.iter().filter(|e| e.outcome == Outcome::Done).all(|e| e.note.as_deref() == Some(said.as_str())));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_disk_is_never_compacted_by_a_background_run_or_without_approval() {
+        let root = scratch("compact-gates");
+        let state = State { root: root.join("state") };
+        let action = Action::CompactDisk;
+        let c = Candidate { kind: Kind::VirtualDisk, label: "Docker data disk".into(), action, ..candidate(root.join("disk"), Verdict::Review) };
+        // No rule reports this one; even so, a verdict alone must never stop Docker.
+        let safe = Candidate { verdict: Verdict::Safe, ..c.clone() };
+        let named = approve("Docker data disk");
+        // Every case stops before the machine is asked anything: none may reach Docker or a prompt.
+        for (candidate, trigger, approve, reason) in [
+            (&c, Trigger::Daemon, &named[..], "started by hand"),
+            (&safe, Trigger::Daemon, &named[..], "started by hand"),
+            (&safe, Trigger::Manual, &[][..], "started by hand"),
+            (&c, Trigger::Manual, &[][..], "verdict is not safe"),
+        ] {
+            let (_, entries) = apply(&state, &config(), &[candidate], trigger, approve).unwrap();
+            assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason: r } if r.contains(reason)), "{:?}", entries[0]);
+        }
+        // Listed first, handled last: a prune of the same run must come before the compaction.
+        let other = candidate(root.join("other"), Verdict::Review);
+        let (_, entries) = apply(&state, &config(), &[&c, &other], Trigger::Daemon, &named).unwrap();
+        assert_eq!(entries.iter().map(|e| e.label.as_str()).collect::<Vec<_>>(), [other.label.as_str(), "Docker data disk"]);
+        assert!(journal::read_all(&state).unwrap().iter().all(|e| matches!(e.outcome, Outcome::Skipped { .. })));
         fs::remove_dir_all(&root).unwrap();
     }
 

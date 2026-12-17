@@ -3,8 +3,10 @@
 
 pub mod cache;
 pub mod clean;
+mod compact;
 pub mod config;
 pub mod daemon;
+mod elevate;
 pub mod journal;
 pub mod quarantine;
 mod tool;

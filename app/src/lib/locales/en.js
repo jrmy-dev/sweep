@@ -61,6 +61,7 @@ export default {
   'candidates.freed': '{size} freed',
   'candidates.quarantined': '{size} moved to quarantine',
   'candidates.stillOnDisk': 'Quarantined items still use disk space until you delete them in Quarantine or they expire.',
+  'candidates.stopsDocker': 'Compacting stops Docker Desktop and its containers, then Windows asks for administrator rights',
 
   'history.filter': 'Filter by trigger',
   'history.when': 'When',

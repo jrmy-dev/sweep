@@ -61,6 +61,7 @@ export default {
   'candidates.freed': '{size} freigegeben',
   'candidates.quarantined': '{size} in Quarantäne verschoben',
   'candidates.stillOnDisk': 'Elemente in Quarantäne belegen weiter Speicherplatz, bis du sie unter „Quarantäne“ löschst oder sie ablaufen.',
+  'candidates.stopsDocker': 'Das Komprimieren stoppt Docker Desktop und seine Container, danach fragt Windows nach Administratorrechten',
 
   'history.filter': 'Nach Auslöser filtern',
   'history.when': 'Wann',

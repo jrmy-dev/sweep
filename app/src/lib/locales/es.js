@@ -61,6 +61,7 @@ export default {
   'candidates.freed': '{size} liberados',
   'candidates.quarantined': '{size} movidos a cuarentena',
   'candidates.stillOnDisk': 'Los elementos en cuarentena siguen ocupando disco hasta que los eliminas en Cuarentena o caducan.',
+  'candidates.stopsDocker': 'La compactación detiene Docker Desktop y sus contenedores; después Windows pide permisos de administrador',
 
   'history.filter': 'Filtrar por origen',
   'history.when': 'Cuándo',

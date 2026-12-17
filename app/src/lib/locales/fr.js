@@ -62,6 +62,7 @@ export default {
   'candidates.freed': '{size} libérés',
   'candidates.quarantined': '{size} mis en quarantaine',
   'candidates.stillOnDisk': 'Les éléments en quarantaine occupent encore le disque tant que vous ne les supprimez pas dans Quarantaine ou qu’ils n’ont pas expiré.',
+  'candidates.stopsDocker': 'Le compactage arrête Docker Desktop et ses conteneurs, puis Windows demande les droits administrateur',
 
   'history.filter': 'Filtrer par origine',
   'history.when': 'Quand',

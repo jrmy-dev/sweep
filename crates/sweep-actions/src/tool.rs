@@ -58,6 +58,18 @@ pub(crate) fn is_running(program: &str) -> Option<bool> {
     Some(system.processes().values().any(|p| p.pid().as_u32() != own && matches_tool(p.name(), p.cmd(), program)))
 }
 
+/// Whether Docker Desktop itself is up, going by its backend and its window. `None` when the
+/// process table is unreadable.
+pub(crate) fn docker_desktop_running() -> Option<bool> {
+    let mut system = System::new().ok()?;
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    if system.processes().is_empty() {
+        return None;
+    }
+    let is_docker = |name: &OsStr| ["com.docker.backend.exe", "docker desktop.exe"].contains(&name.to_string_lossy().to_lowercase().as_str());
+    Some(system.processes().values().any(|p| is_docker(p.name())))
+}
+
 /// Launchers that work on the same cache as `program`: a running `uvx` or `npx` is installing
 /// into the very store `uv cache prune` or `npm cache clean` would empty.
 fn launchers(program: &str) -> &[&str] {

@@ -25,6 +25,7 @@
   const total = $derived(selected.reduce((n, c) => n + c.bytes, 0));
   const bounded = $derived(selected.some((c) => !c.exact));
   const quarantines = $derived(selected.some((c) => ['quarantine_stale_children', 'quarantine_path'].includes(c.action.type)));
+  const compacts = $derived(selected.some((c) => c.action.type === 'compact_disk'));
   const summary = $derived(
     [
       t('candidates.selected', { count: selected.length }),
@@ -139,6 +140,8 @@ ${c.path}`}>{c.label}</span>
       <span title={summary}>{summary}</span>
       <!-- A move to quarantine frees nothing by itself, which the size next to the button could suggest. -->
       {#if quarantines}<span class="on-disk" title={t('candidates.stillOnDisk')}>{t('candidates.stillOnDisk')}</span>{/if}
+      <!-- Said before the button is pressed: the prompt comes minutes later, after the scan. -->
+      {#if compacts}<span class="on-disk" title={t('candidates.stopsDocker')}>{t('candidates.stopsDocker')}</span>{/if}
     </div>
     <button class="btn primary" disabled={busy !== null || !selected.length} onclick={clean}>{busy === 'clean' ? t('candidates.cleaning') : t('candidates.clean')}</button>
   </footer>
