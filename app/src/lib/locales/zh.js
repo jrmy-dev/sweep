@@ -52,6 +52,11 @@ export default {
   'candidates.askAi': '询问 Claude',
   'candidates.asking': '正在询问 Claude…',
   'candidates.aiNote': '仅供参考：Claude 的意见不会改变 Sweep 清理的内容。',
+  'candidates.aiOff': 'Claude 的第二意见已关闭。',
+  'candidates.aiNoKey': 'Claude 的第二意见需要 API 密钥。',
+  'candidates.aiCheckFailed': '无法确认 Claude 的意见是否可用。',
+  'candidates.openSettings': '打开设置',
+  'candidates.openQuarantine': '打开隔离区',
   'ai.opinion': 'Claude',
   'ai.likely_unused': '可能已不再使用',
   'ai.still_used': '可能仍在使用',
@@ -82,7 +87,7 @@ export default {
   'history.empty': '此筛选条件下没有操作记录。',
 
   'trigger.all': '全部',
-  'trigger.daemon': 'Daemon',
+  'trigger.daemon': '自动',
   'trigger.manual': '手动',
   'trigger.session': '会话结束',
 
@@ -115,6 +120,8 @@ export default {
   'quarantine.confirmHint': '再次点击将永久删除这些项目，此操作无法撤销。',
   'quarantine.deleted': '已永久删除，释放了 {size}。',
   'quarantine.partial': '{total} 个项目中仅恢复了 {count} 个，其余见历史记录。',
+  'quarantine.restored_one': '已将 {count} 项放回原处。',
+  'quarantine.restored_other': '已将 {count} 项放回原处。',
   'quarantine.contents': '内容',
   'quarantine.empty': '隔离区是空的。',
 
@@ -158,6 +165,11 @@ export default {
   'settings.language': '语言',
   'settings.save': '保存更改',
   'settings.saved': '已保存',
+  'settings.general': '常规',
+  'settings.cleaning': '清理',
+  'settings.claude': 'Claude',
+  'settings.limits': '上限与时间',
+  'settings.unsaved': '有未保存的更改',
 
   'rule.uv': '清除未使用的条目',
   'rule.pnpm': '清除未被链接的包',

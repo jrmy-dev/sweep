@@ -3,6 +3,7 @@
   import { absolute, ago } from '../lib/format.js';
   import { t, tr } from '../lib/i18n.svelte.js';
   import Size from '../lib/Size.svelte';
+  import { ChevronRight } from '@lucide/svelte';
 
   // `undefined` while the request is pending, `null` once it failed (the banner says why).
   let entries = $state();
@@ -24,17 +25,19 @@
 </header>
 
 <div class="row col-head">
-  <span>{t('history.when')}</span><span>{t('history.trigger')}</span><span class="action">{t('history.action')}</span><span>{t('history.item')}</span><span>{t('history.result')}</span><span class="right">{t('history.size')}</span>
+  <span>{t('history.when')}</span><span>{t('history.trigger')}</span><span class="action">{t('history.action')}</span><span>{t('history.item')}</span><span>{t('history.result')}</span><span class="right">{t('history.size')}</span><span></span>
 </div>
 {#if entries}
   {#each shown as e (e.id)}
     <button class="row entry" aria-expanded={open === e.id} onclick={() => (open = open === e.id ? null : e.id)}>
       <span class="muted" title={absolute(e.at_ms)}>{ago(e.at_ms)}</span>
-      <span class="muted">{tr('trigger', e.trigger)}</span>
+      <span class="muted clip">{tr('trigger', e.trigger)}</span>
       <span class="action clip">{tr('action', e.action)}</span>
       <span class="clip">{e.label}</span>
       <span class="result clip {e.status}">{tr('status', e.status)}{e.detail ? ` · ${e.detail}` : ''}</span>
       <span class="right">{#if e.bytes > 0}<Size bytes={e.bytes} />{:else}<span class="muted">–</span>{/if}</span>
+      <!-- Says the row opens: nothing else on it looks like a control. -->
+      <span class="chevron"><ChevronRight size={14} strokeWidth={1.75} /></span>
     </button>
     {#if open === e.id}
       <dl>
@@ -74,7 +77,7 @@
   }
   .row {
     display: grid;
-    grid-template-columns: 88px 64px 136px minmax(140px, 1fr) minmax(0, 1fr) 84px;
+    grid-template-columns: 88px 96px 144px minmax(140px, 1fr) minmax(0, 1fr) 84px 14px;
     align-items: center;
     gap: 12px;
     width: 100%;
@@ -86,8 +89,16 @@
     border-top: 1px solid var(--border-1);
     background: transparent;
     text-align: left;
-    cursor: default;
+    cursor: pointer;
     transition: background 120ms var(--ease);
+  }
+  .chevron {
+    display: grid;
+    color: var(--text-3);
+    transition: transform 120ms var(--ease);
+  }
+  .entry[aria-expanded='true'] .chevron {
+    transform: rotate(90deg);
   }
   .entry:hover,
   .entry[aria-expanded='true'] {
@@ -135,7 +146,7 @@
   /* A narrow window drops the action column; it stays in the expanded row. */
   @media (max-width: 960px) {
     .row {
-      grid-template-columns: 88px 64px minmax(140px, 1fr) minmax(0, 1fr) 84px;
+      grid-template-columns: 88px 96px minmax(140px, 1fr) minmax(0, 1fr) 84px 14px;
     }
     .action {
       display: none;

@@ -13,6 +13,8 @@
   let armed = $state(null);
   let armedAt = 0;
   let freed = $state(null);
+  let restored = $state(null);
+  let { refresh } = $props();
   api.quarantine().then((r) => (runs = r), () => (runs = null));
 
   const left = (ms) => {
@@ -25,11 +27,13 @@
     busy = { id: run.run_id, action };
     armed = null;
     freed = null;
+    restored = null;
     try {
       await work();
     } catch {
       // Reported by the api layer.
     }
+    refresh?.();
     try {
       // Also after a failure: a run deleted or restored in part no longer matches its row.
       runs = await api.quarantine();
@@ -42,9 +46,10 @@
 
   const restore = (run) =>
     act(run, 'restore', async () => {
-      const { restored, skipped } = await api.restore(run.run_id);
+      const back = await api.restore(run.run_id);
       // Items whose original place is taken again are skipped: a partial restore must not pass for a full one.
-      if (skipped > 0) fail(t('quarantine.partial', { count: restored, total: restored + skipped }));
+      if (back.skipped > 0) fail(t('quarantine.partial', { count: back.restored, total: back.restored + back.skipped }));
+      else restored = back.restored;
     });
 
   function remove(run) {
@@ -73,6 +78,8 @@
     <span class="warn">{t('quarantine.confirmHint')}</span>
   {:else if freed !== null}
     {t('quarantine.deleted', { size: sizeText(freed) })}
+  {:else if restored !== null}
+    {t('quarantine.restored', { count: restored })}
   {/if}
 </p>
 
@@ -90,7 +97,7 @@
         <!-- Labels stay put while busy or armed: a longer one would resize the column under the pointer. -->
         <span class="actions">
           <button class="btn" disabled={busy !== null} aria-busy={running(run, 'restore')} onclick={() => restore(run)}>{t('quarantine.restore')}</button>
-          <button class="btn swap" class:armed={armed === run.run_id} disabled={busy !== null} aria-busy={running(run, 'delete')} onclick={() => remove(run)} onblur={() => armed === run.run_id && (armed = null)}>
+          <button class="btn danger swap" class:armed={armed === run.run_id} disabled={busy !== null} aria-busy={running(run, 'delete')} onclick={() => remove(run)} onblur={() => armed === run.run_id && (armed = null)} onkeydown={(e) => e.key === 'Escape' && (armed = null)}>
             <span class:off={armed === run.run_id}>{t('quarantine.delete')}</span>
             <span class:off={armed !== run.run_id}>{t('quarantine.confirmDelete')}</span>
           </button>
@@ -118,6 +125,7 @@
   }
   .armed {
     border-color: var(--danger);
+    background: color-mix(in srgb, var(--danger) 8%, var(--bg-0));
   }
   .actions {
     display: flex;

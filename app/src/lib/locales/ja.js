@@ -52,6 +52,11 @@ export default {
   'candidates.askAi': 'Claude に聞く',
   'candidates.asking': 'Claude に問い合わせ中…',
   'candidates.aiNote': '参考意見です。Claude の意見で Sweep の削除対象が変わることはありません。',
+  'candidates.aiOff': 'Claude のセカンドオピニオンはオフです。',
+  'candidates.aiNoKey': 'Claude のセカンドオピニオンには API キーが必要です。',
+  'candidates.aiCheckFailed': 'Claude の意見が使えるか確認できませんでした。',
+  'candidates.openSettings': '設定を開く',
+  'candidates.openQuarantine': '隔離を開く',
   'ai.opinion': 'Claude',
   'ai.likely_unused': 'おそらく未使用',
   'ai.still_used': 'おそらく使用中',
@@ -82,7 +87,7 @@ export default {
   'history.empty': 'この条件に一致する操作はありません。',
 
   'trigger.all': 'すべて',
-  'trigger.daemon': 'Daemon',
+  'trigger.daemon': '自動',
   'trigger.manual': '手動',
   'trigger.session': 'セッション終了',
 
@@ -115,6 +120,8 @@ export default {
   'quarantine.confirmHint': 'もう一度クリックすると、これらの項目を完全に削除します。元に戻すことはできません。',
   'quarantine.deleted': '完全に削除しました。{size} を解放しました。',
   'quarantine.partial': '{total} 項目のうち {count} 項目だけを復元しました。残りは履歴で確認できます。',
+  'quarantine.restored_one': '{count} 項目を元の場所に戻しました。',
+  'quarantine.restored_other': '{count} 項目を元の場所に戻しました。',
   'quarantine.contents': '内容',
   'quarantine.empty': '隔離は空です。',
 
@@ -158,6 +165,11 @@ export default {
   'settings.language': '言語',
   'settings.save': '変更を保存',
   'settings.saved': '保存しました',
+  'settings.general': '一般',
+  'settings.cleaning': 'クリーンアップ',
+  'settings.claude': 'Claude',
+  'settings.limits': '上限と期間',
+  'settings.unsaved': '未保存の変更があります',
 
   'rule.uv': '未使用のエントリを削除',
   'rule.pnpm': 'リンクされていないパッケージを削除',

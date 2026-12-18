@@ -6,7 +6,16 @@
   let config = $state();
   let saving = $state(false);
   let saved = $state(false);
-  api.config().then((c) => (config = c), () => (config = null));
+  // What the backend holds: the Save bar compares the form to it, so a forgotten Save shows.
+  let stored = $state('');
+  const dirty = $derived(!!config && JSON.stringify(config) !== stored);
+  api.config().then(
+    (c) => {
+      config = c;
+      stored = JSON.stringify(c);
+    },
+    () => (config = null),
+  );
 
   // Applied at once rather than on save: it is a system setting, not part of the config file.
   let startup = $state(false);
@@ -95,6 +104,7 @@
     try {
       // The backend answers with the values it kept, which may differ from what was typed.
       config = await api.saveConfig($state.snapshot(config));
+      stored = JSON.stringify(config);
       saved = true;
       setTimeout(() => (saved = false), 1600);
     } catch {
@@ -108,7 +118,8 @@
 <h1>{t('nav.settings')}</h1>
 
 {#if config}
-  <form onsubmit={(e) => (e.preventDefault(), save())}>
+  <form id="settings" onsubmit={(e) => (e.preventDefault(), save())}>
+    <h2>{t('settings.general')}</h2>
     <div class="field">
       <label for="startup">{t('settings.startup')}</label>
       <div>
@@ -116,6 +127,18 @@
         <p class="muted">{t('settings.startupHint')}</p>
       </div>
     </div>
+    <div class="field">
+      <label for="language">{t('settings.language')}</label>
+      <div>
+        <select id="language" value={locale()} onchange={(e) => setLocale(e.currentTarget.value)}>
+          {#each Object.entries(languages) as [code, name] (code)}
+            <option value={code}>{name}</option>
+          {/each}
+        </select>
+      </div>
+    </div>
+
+    <h2>{t('settings.cleaning')}</h2>
     <div class="field">
       <label for="auto">{t('settings.auto')}</label>
       <div>
@@ -145,6 +168,8 @@
         <p class="muted">{t('settings.restartContainersHint')}</p>
       </div>
     </div>
+
+    <h2>{t('settings.claude')}</h2>
     <div class="field">
       <label for="ai">{t('settings.ai')}</label>
       <div>
@@ -163,6 +188,8 @@
         {/if}
       </div>
     </div>
+
+    <h2>{t('settings.limits')}</h2>
     {#each fields as f (f.key)}
       <div class="field">
         <label for={f.key}>{t(f.label)}</label>
@@ -172,21 +199,12 @@
         </div>
       </div>
     {/each}
-    <div class="field">
-      <label for="language">{t('settings.language')}</label>
-      <div>
-        <select id="language" value={locale()} onchange={(e) => setLocale(e.currentTarget.value)}>
-          {#each Object.entries(languages) as [code, name] (code)}
-            <option value={code}>{name}</option>
-          {/each}
-        </select>
-      </div>
-    </div>
-    <div class="actions">
-      <button class="btn primary" type="submit" disabled={saving}>{t('settings.save')}</button>
-      <span class="muted" role="status">{saved ? t('settings.saved') : ''}</span>
-    </div>
   </form>
+  <!-- Outside the form so it can span the content width; `form` still ties the button to it. -->
+  <footer class:dirty>
+    <span role="status" class:muted={!dirty}>{dirty ? t('settings.unsaved') : saved ? t('settings.saved') : ''}</span>
+    <button class="btn primary" type="submit" form="settings" disabled={saving || !dirty}>{t('settings.save')}</button>
+  </footer>
 {:else if config === undefined}
   <p class="muted pending">{t('common.loading')}</p>
 {/if}
@@ -263,11 +281,30 @@
     text-align: right;
     user-select: text;
   }
-  .actions {
+  h2 {
+    margin: 24px 0 4px;
+    color: var(--text-2);
+    font: 600 12px/16px var(--font-sans);
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+  }
+  h2:first-child {
+    margin-top: 0;
+  }
+  footer {
+    position: sticky;
+    bottom: -32px;
     display: flex;
     align-items: center;
+    justify-content: flex-end;
     gap: 12px;
-    padding-top: 16px;
+    margin: 24px -32px -32px;
+    padding: 12px 32px;
+    background: var(--bg-0);
     border-top: 1px solid var(--border-1);
+  }
+  footer.dirty span {
+    color: var(--review);
+    font-weight: 550;
   }
 </style>

@@ -94,7 +94,7 @@ select {
   font-weight: 550;
   white-space: nowrap;
   flex: none;
-  cursor: default;
+  cursor: pointer;
   transition: background 120ms var(--ease);
 }
 
@@ -128,12 +128,18 @@ select {
   color: var(--text-1);
 }
 
+/* Irreversible: set apart from the buttons beside it before it is armed. */
+.btn.danger {
+  color: var(--danger);
+}
+
 /* Pulls a quiet button's label, not its hover box, onto the content edge. */
 .btn.quiet.edge {
   margin-right: -10px;
 }
 
 input[type='number'],
+input[type='password'],
 select {
   height: 28px;
   padding: 0 8px;
@@ -153,6 +159,7 @@ input[type='checkbox'] {
   border: 1px solid var(--border-control);
   border-radius: 4px;
   background: var(--bg-0);
+  cursor: pointer;
   transition: background 120ms var(--ease);
 }
 

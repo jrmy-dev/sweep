@@ -52,6 +52,11 @@ export default {
   'candidates.askAi': 'Perguntar ao Claude',
   'candidates.asking': 'Perguntando ao Claude…',
   'candidates.aiNote': 'Apenas um conselho: a opinião do Claude nunca muda o que o Sweep limpa.',
+  'candidates.aiOff': 'A segunda opinião do Claude está desativada.',
+  'candidates.aiNoKey': 'A segunda opinião do Claude precisa de uma chave de API.',
+  'candidates.aiCheckFailed': 'Não foi possível verificar se a opinião do Claude está disponível.',
+  'candidates.openSettings': 'Abrir Configurações',
+  'candidates.openQuarantine': 'Abrir Quarentena',
   'ai.opinion': 'Claude',
   'ai.likely_unused': 'provavelmente sem uso',
   'ai.still_used': 'provavelmente ainda em uso',
@@ -82,7 +87,7 @@ export default {
   'history.empty': 'Nenhuma ação registrada para este filtro.',
 
   'trigger.all': 'Todas',
-  'trigger.daemon': 'Daemon',
+  'trigger.daemon': 'Automático',
   'trigger.manual': 'Manual',
   'trigger.session': 'Fim de sessão',
 
@@ -115,6 +120,8 @@ export default {
   'quarantine.confirmHint': 'Clique de novo para excluir estes itens definitivamente. Não é possível desfazer.',
   'quarantine.deleted': 'Exclusão definitiva: {size} liberados.',
   'quarantine.partial': 'Apenas {count} de {total} itens foram restaurados. Os demais estão no histórico.',
+  'quarantine.restored_one': '{count} item voltou ao seu lugar.',
+  'quarantine.restored_other': '{count} itens voltaram ao seu lugar.',
   'quarantine.contents': 'Conteúdo',
   'quarantine.empty': 'A quarentena está vazia.',
 
@@ -158,6 +165,11 @@ export default {
   'settings.language': 'Idioma',
   'settings.save': 'Salvar alterações',
   'settings.saved': 'Salvo',
+  'settings.general': 'Geral',
+  'settings.cleaning': 'Limpeza',
+  'settings.claude': 'Claude',
+  'settings.limits': 'Limites e prazos',
+  'settings.unsaved': 'Alterações não salvas',
 
   'rule.uv': 'remove entradas não usadas',
   'rule.pnpm': 'remove pacotes sem vínculo',

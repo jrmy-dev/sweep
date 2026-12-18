@@ -84,7 +84,7 @@
       </div>
     {/if}
     <main>
-      <active.view {go} />
+      <active.view {go} refresh={refreshStatus} />
     </main>
   </div>
 </div>
@@ -122,7 +122,7 @@
     background: transparent;
     color: var(--text-2);
     text-align: left;
-    cursor: default;
+    cursor: pointer;
     transition: background 120ms var(--ease);
   }
   .item:hover {
