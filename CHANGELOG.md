@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.0](https://github.com/jrmy-dev/sweep/compare/v0.5.0...v0.6.0) (2026-12-18)
+
+### Features
+
+* remove agent worktrees at session end and add an AI second opinion ([eb2388f](https://github.com/jrmy-dev/sweep/commit/eb2388f8977ced7fdce4a47e915f2ec2d79444d5))
+
 ## [0.5.0](https://github.com/jrmy-dev/sweep/compare/v0.4.1...v0.5.0) (2026-12-18)
 
 ### Features
