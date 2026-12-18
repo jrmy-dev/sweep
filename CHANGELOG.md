@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/jrmy-dev/sweep/compare/v0.6.0...v0.7.0) (2026-12-18)
+
+### Features
+
+* make the app screens easier to follow ([4a8c7d4](https://github.com/jrmy-dev/sweep/commit/4a8c7d45f330f05a3690bb9ced418bb8a2806007))
+* translate scan explanations in the app ([3796bdc](https://github.com/jrmy-dev/sweep/commit/3796bdcd934c0deecb9f0ff5ac939a5fb019a191))
+
 ## [0.6.0](https://github.com/jrmy-dev/sweep/compare/v0.5.0...v0.6.0) (2026-12-18)
 
 ### Features
