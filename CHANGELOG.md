@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.5.0](https://github.com/jrmy-dev/sweep/compare/v0.4.1...v0.5.0) (2026-12-18)
+
+### Features
+
+* let squash-merged agent branches pass the unpushed-commits gate ([385e795](https://github.com/jrmy-dev/sweep/commit/385e795f4ac411dbf70f46863305b6459f8563f0))
+
 ## [0.4.1](https://github.com/jrmy-dev/sweep/compare/v0.4.0...v0.4.1) (2026-12-18)
 
 ### Bug Fixes
