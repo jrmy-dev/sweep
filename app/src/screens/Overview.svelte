@@ -28,7 +28,8 @@
   <div>
     <div class="col-head">{t('overview.safeToReclaim')}</div>
     <h1>
-      {#if report}<span class="unit">{t('overview.upTo')}</span> {headline.value}<span class="unit">&nbsp;{headline.unit}</span>{:else}<span class="unit">–</span>{/if}
+      <!-- "Up to" only qualifies an amount: "up to 0 B" would read as a promise of space. -->
+      {#if report}{#if safe > 0}<span class="unit">{t('overview.upTo')}</span>{' '}{/if}{headline.value}<span class="unit">&nbsp;{headline.unit}</span>{:else}<span class="unit">–</span>{/if}
     </h1>
     <p class="muted">
       {#if report}

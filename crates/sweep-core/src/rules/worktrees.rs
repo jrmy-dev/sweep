@@ -6,6 +6,7 @@ use rayon::prelude::*;
 
 use crate::candidate::{Action, Candidate, Kind, Verdict};
 use crate::sessions::Liveness;
+use crate::rules::builds::artifact_names;
 use crate::rules::git::{git, normalize, repositories};
 use crate::size::{dir_size, is_older, is_tree_older};
 use crate::ScanConfig;
@@ -48,7 +49,7 @@ pub fn recheck(repo: &Path, worktree: &Path, config: &ScanConfig) -> (Verdict, S
     let Some(wt) = linked_worktrees(repo).into_iter().find(|wt| normalize(&wt.path) == target) else {
         return (Verdict::Review, "No longer a linked worktree of this repository".into());
     };
-    match verdict(&wt, &Liveness::capture(&config.home), config.worktree_min_age) {
+    match verdict(repo, &wt, &Liveness::capture(&config.home), config.worktree_min_age) {
         // Reported as `keep` here so that no approval given at scan time can cover it.
         (_, reason, Some(_)) => (Verdict::Keep, reason),
         (verdict, reason, None) => (verdict, reason),
@@ -88,7 +89,7 @@ fn parse_worktree_list(porcelain: &str) -> Vec<Worktree> {
 }
 
 fn assess(repo: &Path, wt: Worktree, liveness: &Liveness, min_age: Duration) -> Candidate {
-    let (verdict, reason, by_hand) = verdict(&wt, liveness, min_age);
+    let (verdict, reason, by_hand) = verdict(repo, &wt, liveness, min_age);
     let action = match by_hand {
         None => Action::GitWorktreeRemove { repo: repo.to_path_buf() },
         Some(hint) => Action::Manual { hint },
@@ -113,15 +114,15 @@ fn assess(repo: &Path, wt: Worktree, liveness: &Liveness, min_age: Duration) -> 
 /// The last element is set when sweep must never remove the worktree itself, approved or not:
 /// `git worktree remove` deletes ignored files, and those have no other copy and no undo.
 /// It says what the user has to look at before removing the worktree by hand.
-fn verdict(wt: &Worktree, liveness: &Liveness, min_age: Duration) -> (Verdict, String, Option<String>) {
+fn verdict(repo: &Path, wt: &Worktree, liveness: &Liveness, min_age: Duration) -> (Verdict, String, Option<String>) {
     // `all` lists every untracked file instead of one line per directory; `matching` keeps an
     // ignored directory such as `node_modules/` as a single line despite that.
     let status = git(&wt.path, &["status", "--porcelain", "--untracked-files=all", "--ignored=matching"]);
     let (ignored, dirty): (Vec<&str>, Vec<&str>) =
         status.iter().flat_map(|s| s.lines()).filter(|l| !l.is_empty()).partition(|l| l.starts_with("!! "));
     // Ignored files exist nowhere else: a `.env` or a local database is lost for good.
-    let precious: Vec<&str> = ignored.iter().map(|l| l[3..].trim_matches('"')).filter(|p| !is_regenerable(p)).collect();
-    let (verdict, reason) = gates(wt, liveness, min_age, status.is_some(), &dirty, &precious);
+    let precious: Vec<&str> = ignored.iter().map(|l| l[3..].trim_matches('"')).filter(|p| !is_regenerable(&wt.path, p)).collect();
+    let (verdict, reason) = gates(repo, wt, liveness, min_age, status.is_some(), &dirty, &precious);
     let by_hand = if status.is_none() {
         Some("Git status could not be read, so the ignored files a removal would delete are unknown".to_owned())
     } else if precious.is_empty() {
@@ -138,6 +139,7 @@ fn verdict(wt: &Worktree, liveness: &Liveness, min_age: Duration) -> (Verdict, S
 }
 
 fn gates(
+    repo: &Path,
     wt: &Worktree,
     liveness: &Liveness,
     min_age: Duration,
@@ -148,7 +150,7 @@ fn gates(
     if wt.locked {
         return (Verdict::Keep, "Locked by git, likely in use by a session".into());
     }
-    if let Some(reason) = liveness.user_of(&normalize(&wt.path)) {
+    if let Some(reason) = liveness.user_within(&normalize(&wt.path), &normalize(repo)) {
         return (Verdict::Keep, reason);
     }
 
@@ -190,10 +192,15 @@ fn gates(
     (Verdict::Safe, "Agent worktree: clean, commits preserved elsewhere, unused and idle past the minimum age".into())
 }
 
-/// Top level only: `data/build/` or `docs/dist/` deeper in the tree are too often real content
-/// that merely shares a build directory's name.
-fn is_regenerable(ignored_path: &str) -> bool {
-    ignored_path.split('/').next().is_some_and(|first| REGENERABLE_DIRS.contains(&first))
+/// Deeper in the tree, `data/build/` or `docs/dist/` are too often real content that merely
+/// shares a build directory's name: there a directory only counts when the folder holding it
+/// has the project file whose build or install recreates it, as in a monorepo package.
+fn is_regenerable(worktree: &Path, ignored_path: &str) -> bool {
+    let path = ignored_path.trim_end_matches('/');
+    path.split('/').next().is_some_and(|first| REGENERABLE_DIRS.contains(&first))
+        || path.rsplit_once('/').is_some_and(|(project, name)| {
+            REGENERABLE_DIRS.contains(&name) && artifact_names(&worktree.join(project)).contains(&name)
+        })
 }
 
 /// Checkouts, commits and staging touch the git dir without touching the worktree, so both are
@@ -313,12 +320,25 @@ mod tests {
     }
 
     #[test]
-    fn regenerable_dirs_match_the_first_component_only() {
-        assert!(is_regenerable("node_modules/"));
-        assert!(is_regenerable("target/debug/app.exe"));
-        assert!(!is_regenerable("packages/app/target/"));
-        assert!(!is_regenerable(".env"));
-        assert!(!is_regenerable("targets/data.db"));
+    fn regenerable_dirs_need_a_project_file_below_the_top_level() {
+        let fx = Fixture::new("regenerable");
+        let wt = fx.repo();
+        fs::create_dir_all(wt.join("packages/app")).unwrap();
+        fs::write(wt.join("packages/app/package.json"), "{}").unwrap();
+        fs::create_dir_all(wt.join("crates/core")).unwrap();
+        fs::write(wt.join("crates/core/Cargo.toml"), "").unwrap();
+
+        assert!(is_regenerable(&wt, "node_modules/"));
+        assert!(is_regenerable(&wt, "target/debug/app.exe"));
+        assert!(is_regenerable(&wt, "packages/app/node_modules/"));
+        assert!(is_regenerable(&wt, "crates/core/target/"));
+        // No Cargo.toml next to it, and `dist` is never assumed to be build output that deep.
+        assert!(!is_regenerable(&wt, "packages/app/target/"));
+        assert!(!is_regenerable(&wt, "docs/dist/"));
+        assert!(!is_regenerable(&wt, "data/node_modules/"));
+        assert!(!is_regenerable(&wt, ".env"));
+        assert!(!is_regenerable(&wt, "packages/app/.env"));
+        assert!(!is_regenerable(&wt, "targets/data.db"));
     }
 
     #[test]
@@ -327,14 +347,21 @@ mod tests {
         let wt = fx.agent_worktree();
         fs::create_dir_all(wt.path.join("packages/app/node_modules")).unwrap();
         fs::write(wt.path.join("packages/app/node_modules/dep.js"), "x").unwrap();
-        let (verdict, reason, _) = verdict(&wt, &nobody(), OLD);
+        let (verdict, reason, _) = verdict(&fx.repo(), &wt, &nobody(), OLD);
         assert_eq!(verdict, Verdict::Review);
         assert!(reason.contains("packages/app/node_modules"), "{reason}");
+
+        // Once the package that installs it is committed, the folder is only a reinstall away.
+        fs::write(wt.path.join("packages/app/package.json"), "{}").unwrap();
+        fx.commit(&wt.path, "package");
+        run(&wt.path, &["branch", "kept"]);
+        let (verdict, reason, by_hand) = super::verdict(&fx.repo(), &wt, &nobody(), OLD);
+        assert_eq!((verdict, by_hand), (Verdict::Safe, None), "{reason}");
 
         fs::create_dir_all(wt.path.join("notes/deep")).unwrap();
         fs::write(wt.path.join("notes/deep/a.txt"), "wip").unwrap();
         fs::write(wt.path.join("notes/deep/b.txt"), "wip").unwrap();
-        let (verdict, reason, _) = super::verdict(&wt, &nobody(), OLD);
+        let (verdict, reason, _) = super::verdict(&fx.repo(), &wt, &nobody(), OLD);
         assert_eq!(verdict, Verdict::Keep);
         assert!(reason.starts_with("2 "), "{reason}");
     }
@@ -359,7 +386,7 @@ mod tests {
         assert!(marker.exists(), "fixture fsmonitor program did not run");
         fs::remove_file(&marker).unwrap();
 
-        assert_eq!(verdict(&wt, &nobody(), OLD).0, Verdict::Safe);
+        assert_eq!(verdict(&fx.repo(), &wt, &nobody(), OLD).0, Verdict::Safe);
         assert!(describe_head(&wt.path).unwrap().starts_with("branch agent at "));
         assert!(!marker.exists());
     }
@@ -376,7 +403,7 @@ mod tests {
         fs::write(wt.path.join(".gitignore"), fs::read(wt.path.join(".gitignore")).unwrap()).unwrap();
         let before = fs::metadata(&index).unwrap().modified().unwrap();
         std::thread::sleep(Duration::from_millis(50));
-        assert_eq!(verdict(&wt, &nobody(), OLD).0, Verdict::Safe);
+        assert_eq!(verdict(&fx.repo(), &wt, &nobody(), OLD).0, Verdict::Safe);
         assert_eq!(fs::metadata(&index).unwrap().modified().unwrap(), before);
     }
 
@@ -384,14 +411,14 @@ mod tests {
     fn clean_recent_agent_worktree_is_review() {
         let fx = Fixture::new("recent");
         let wt = fx.agent_worktree();
-        assert_eq!(verdict(&wt, &nobody(), RECENT).0, Verdict::Review);
+        assert_eq!(verdict(&fx.repo(), &wt, &nobody(), RECENT).0, Verdict::Review);
     }
 
     #[test]
     fn clean_old_user_worktree_is_review() {
         let fx = Fixture::new("user");
         let wt = fx.worktree("../feature");
-        assert_eq!(verdict(&wt, &nobody(), OLD).0, Verdict::Review);
+        assert_eq!(verdict(&fx.repo(), &wt, &nobody(), OLD).0, Verdict::Review);
     }
 
     #[test]
@@ -399,7 +426,7 @@ mod tests {
         let fx = Fixture::new("dirty");
         let wt = fx.agent_worktree();
         fs::write(wt.path.join("notes.txt"), "wip").unwrap();
-        assert_eq!(verdict(&wt, &nobody(), OLD).0, Verdict::Keep);
+        assert_eq!(verdict(&fx.repo(), &wt, &nobody(), OLD).0, Verdict::Keep);
     }
 
     #[test]
@@ -407,7 +434,7 @@ mod tests {
         let fx = Fixture::new("ignored");
         let wt = fx.agent_worktree();
         fs::write(wt.path.join(".env"), "SECRET=1").unwrap();
-        let (verdict, reason, by_hand) = verdict(&wt, &nobody(), OLD);
+        let (verdict, reason, by_hand) = verdict(&fx.repo(), &wt, &nobody(), OLD);
         assert_eq!(verdict, Verdict::Review);
         assert!(reason.contains(".env"), "{reason}");
         assert!(by_hand.is_some());
@@ -426,7 +453,7 @@ mod tests {
         let wt = fx.agent_worktree();
         fs::write(wt.path.join("feature.txt"), "work").unwrap();
         fx.commit(&wt.path, "feature");
-        assert_eq!(verdict(&wt, &nobody(), OLD).0, Verdict::Keep);
+        assert_eq!(verdict(&fx.repo(), &wt, &nobody(), OLD).0, Verdict::Keep);
     }
 
     #[test]
@@ -435,7 +462,7 @@ mod tests {
         let wt = fx.agent_worktree();
         let git_dir = git(&wt.path, &["rev-parse", "--absolute-git-dir"]).unwrap();
         fs::write(Path::new(git_dir.trim()).join("MERGE_HEAD"), "").unwrap();
-        let (verdict, reason, _) = verdict(&wt, &nobody(), OLD);
+        let (verdict, reason, _) = verdict(&fx.repo(), &wt, &nobody(), OLD);
         assert_eq!(verdict, Verdict::Keep);
         assert!(reason.contains("MERGE_HEAD"), "{reason}");
     }
@@ -446,18 +473,33 @@ mod tests {
         let wt = fx.agent_worktree();
         let inside = vec![normalize(&wt.path.join("src"))];
         let parent = vec![normalize(&fx.repo())];
+        let between = vec![normalize(&fx.repo().join(".claude"))];
         let sibling = vec![normalize(&fx.repo().join(".claude/worktrees/agent-2"))];
+        // A session in the folder holding the repository, like one opened in the home folder.
+        let above = vec![normalize(&fx.root)];
 
-        for cwds in [inside.clone(), parent.clone()] {
+        for cwds in [inside.clone(), parent.clone(), between] {
             let liveness = Liveness { session_cwds: Some(cwds), ..nobody() };
-            assert_eq!(verdict(&wt, &liveness, OLD).0, Verdict::Keep);
+            assert_eq!(verdict(&fx.repo(), &wt, &liveness, OLD).0, Verdict::Keep);
         }
+        let liveness = Liveness { session_cwds: Some(above), ..nobody() };
+        assert_eq!(verdict(&fx.repo(), &wt, &liveness, OLD).0, Verdict::Safe);
         let liveness = Liveness { process_cwds: Some(inside), ..nobody() };
-        assert_eq!(verdict(&wt, &liveness, OLD).0, Verdict::Keep);
+        assert_eq!(verdict(&fx.repo(), &wt, &liveness, OLD).0, Verdict::Keep);
 
         // A process sitting in the main repo is not inside the worktree.
         let liveness = Liveness { session_cwds: Some(sibling), process_cwds: Some(parent) };
-        assert_eq!(verdict(&wt, &liveness, OLD).0, Verdict::Safe);
+        assert_eq!(verdict(&fx.repo(), &wt, &liveness, OLD).0, Verdict::Safe);
+    }
+
+    #[test]
+    fn live_session_above_a_worktree_kept_outside_its_repo_is_keep() {
+        let fx = Fixture::new("outside");
+        let wt = fx.worktree("../.claude-worktrees/repo/agent");
+        assert_eq!(verdict(&fx.repo(), &wt, &nobody(), OLD).0, Verdict::Safe);
+        let holder = vec![normalize(&fx.root.join(".claude-worktrees/repo"))];
+        let liveness = Liveness { session_cwds: Some(holder), ..nobody() };
+        assert_eq!(verdict(&fx.repo(), &wt, &liveness, OLD).0, Verdict::Keep);
     }
 
     #[test]
@@ -465,9 +507,9 @@ mod tests {
         let fx = Fixture::new("unknown");
         let wt = fx.agent_worktree();
         let liveness = Liveness { session_cwds: None, ..nobody() };
-        assert_eq!(verdict(&wt, &liveness, OLD).0, Verdict::Review);
+        assert_eq!(verdict(&fx.repo(), &wt, &liveness, OLD).0, Verdict::Review);
         let liveness = Liveness { process_cwds: None, ..nobody() };
-        assert_eq!(verdict(&wt, &liveness, OLD).0, Verdict::Review);
+        assert_eq!(verdict(&fx.repo(), &wt, &liveness, OLD).0, Verdict::Review);
     }
 
     #[test]

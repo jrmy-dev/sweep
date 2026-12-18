@@ -43,7 +43,7 @@ A linked git worktree goes through these gates in order. A gate that cannot run 
 | # | Gate | If it trips |
 | --- | --- | --- |
 | 1 | Worktree is locked by git | `keep` |
-| 2 | A live Claude Code session is running in it, or in a folder containing it | `keep` |
+| 2 | A live Claude Code session is running in it, or in a folder containing it (see below) | `keep` |
 | 3 | Any running process has its working directory inside it | `keep` |
 | 4 | A rebase, merge, cherry-pick, revert or bisect is in progress | `keep` |
 | 5 | Uncommitted or untracked files exist | `keep` |
@@ -54,9 +54,11 @@ A linked git worktree goes through these gates in order. A gate that cannot run 
 | 10 | Active within `worktree_min_age_days` | `review` |
 |   | All ten pass | `safe` |
 
+For a worktree inside its repository, only folders up to the repository's root count for gate 2: a session opened above it, such as in the home folder, does not trip it. For a worktree kept outside the repository (in `~/.claude-worktrees` or `~/.codex/worktrees`, for example), any folder containing it counts.
+
 Gate 7 is stricter than an ordinary review. `git worktree remove` deletes ignored files, and they have no other copy and no undo, so sweep never removes such a worktree itself, approved or not. The same applies when git status could not be read. The candidate lists the files and the command to run by hand once you have saved what you need.
 
-Ignored directories that a build or install recreates (`node_modules`, `target`, `dist`, `build`, `.venv` and similar, at the top level of the worktree) do not count against gate 7.
+Ignored directories that a build or install recreates (`node_modules`, `target`, `dist`, `build`, `.venv` and similar, at the top level of the worktree) do not count against gate 7. Deeper in the tree, as in a monorepo package, such a directory only counts when the folder holding it has the project file that explains it (`package.json` for `node_modules`, `Cargo.toml` for `target`, ...); `dist` and `coverage` there always count.
 
 ### Build output gates
 

@@ -62,21 +62,26 @@ impl Liveness {
     }
 
     /// Why `dir` (in `normalize` form) is in use, going by the signals that could be read.
-    /// A session counts when it runs inside `dir` or in a folder containing it: a session in a
-    /// repository works in the worktrees below it.
-    pub(crate) fn user_of(&self, dir: &str) -> Option<String> {
-        self.user(dir, true)
-    }
-
-    /// Like `user_of`, for something running inside `dir` only. A session opened in the home
-    /// folder would otherwise claim every repository on the disk.
+    /// Only something running inside `dir` counts: a session opened in the home folder would
+    /// otherwise claim every repository on the disk.
     pub(crate) fn user_inside(&self, dir: &str) -> Option<String> {
-        self.user(dir, false)
+        self.user(dir, None)
     }
 
-    fn user(&self, dir: &str, from_above: bool) -> Option<String> {
+    /// Like `user_inside`, plus a session in a folder that contains `dir` and is inside `root`:
+    /// a session in a repository works in the worktrees below it, but one in a folder above the
+    /// repository would claim every worktree on the disk. A `dir` outside `root` (a worktree
+    /// kept in a tool's own folder) has no such bound, so any folder containing it still counts.
+    pub(crate) fn user_within(&self, dir: &str, root: &str) -> Option<String> {
+        self.user(dir, Some(root))
+    }
+
+    fn user(&self, dir: &str, root: Option<&str>) -> Option<String> {
+        let from_above = |cwd: &str| {
+            root.is_some_and(|root| is_inside(dir, cwd) && (is_inside(cwd, root) || !is_inside(dir, root)))
+        };
         if let Some(cwds) = &self.session_cwds
-            && let Some(cwd) = cwds.iter().find(|cwd| is_inside(cwd, dir) || (from_above && is_inside(dir, cwd)))
+            && let Some(cwd) = cwds.iter().find(|cwd| is_inside(cwd, dir) || from_above(cwd))
         {
             return Some(format!("A live Claude Code session is running in {cwd}"));
         }
@@ -88,7 +93,7 @@ impl Liveness {
         None
     }
 
-    /// Which signal could not be read, if any: `user_of` finding nobody proves nothing then.
+    /// Which signal could not be read, if any: `user_inside` finding nobody proves nothing then.
     pub(crate) fn unreadable(&self) -> Option<&'static str> {
         if self.session_cwds.is_none() {
             Some("Could not read the Claude Code session registry")

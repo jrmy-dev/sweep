@@ -125,7 +125,7 @@ fn project_dirs(repo: &Path) -> Vec<PathBuf> {
 }
 
 /// Directory names that a build or install recreates in `project`, going by its marker files.
-fn artifact_names(project: &Path) -> Vec<&'static str> {
+pub(crate) fn artifact_names(project: &Path) -> Vec<&'static str> {
     let mut names: Vec<&str> = ARTIFACTS
         .iter()
         .filter(|(markers, _)| markers.iter().any(|m| project.join(m).is_file()))

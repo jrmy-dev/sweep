@@ -169,7 +169,7 @@ struct QuarantineRun {
 async fn quarantine() -> CommandResult<Vec<QuarantineRun>> {
     blocking(|| {
         let state = state()?;
-        let keep_ms = Config::load(&state).map_err(text)?.quarantine_days * 86_400_000;
+        let config = Config::load(&state).map_err(text)?;
         let Ok(runs) = fs::read_dir(state.quarantine_dir()) else { return Ok(Vec::new()) };
         let journal = journal::read_all(&state).map_err(text)?;
         let mut rows: Vec<QuarantineRun> = runs
@@ -191,11 +191,17 @@ async fn quarantine() -> CommandResult<Vec<QuarantineRun>> {
                     created_ms,
                     bytes: size::dir_size(&run.path()),
                     items,
-                    expires_ms: created_ms + keep_ms,
+                    expires_ms: quarantine::expiry_ms(created_ms, &config, false),
                 })
             })
             .collect();
         rows.sort_by_key(|r| std::cmp::Reverse(r.created_ms));
+        // Same test as the background loop. Under pressure it releases the oldest run first and
+        // stops once space is back, so only that run is sure to go early; the others may not.
+        let under_pressure = disk::free_bytes(&state.quarantine_dir()).is_some_and(|free| free < config.force_free_gb.saturating_mul(GB));
+        if under_pressure && let Some(oldest) = rows.last_mut() {
+            oldest.expires_ms = quarantine::expiry_ms(oldest.created_ms, &config, true);
+        }
         Ok(rows)
     })
     .await

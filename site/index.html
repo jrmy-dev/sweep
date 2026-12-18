@@ -130,7 +130,7 @@
               </thead>
               <tbody>
                 <tr><th scope="row">1</th><td>Worktree is locked by git</td><td class="verdict v-keep">keep</td></tr>
-                <tr><th scope="row">2</th><td>A live Claude Code session is running in it, or in a folder containing it</td><td class="verdict v-keep">keep</td></tr>
+                <tr><th scope="row">2</th><td>A live Claude Code session is running in it, or in a folder containing it, up to its repository's root when it lies inside the repository</td><td class="verdict v-keep">keep</td></tr>
                 <tr><th scope="row">3</th><td>Any running process has its working directory inside it</td><td class="verdict v-keep">keep</td></tr>
                 <tr><th scope="row">4</th><td>A rebase, merge, cherry-pick, revert or bisect is in progress</td><td class="verdict v-keep">keep</td></tr>
                 <tr><th scope="row">5</th><td>Uncommitted or untracked files exist</td><td class="verdict v-keep">keep</td></tr>
@@ -147,7 +147,7 @@
           </div>
 
           <div class="prose block">
-            <p>Gate 7 is stricter than an ordinary review. <code>git worktree remove</code> deletes ignored files, and they have no other copy and no undo. sweep never removes such a worktree itself, approved or not: it lists the files and the command to run once you have saved what you need. Ignored folders that a build or install recreates, such as <code>node_modules</code> or <code>target</code> at the top level, do not count.</p>
+            <p>Gate 7 is stricter than an ordinary review. <code>git worktree remove</code> deletes ignored files, and they have no other copy and no undo. sweep never removes such a worktree itself, approved or not: it lists the files and the command to run once you have saved what you need. Ignored folders that a build or install recreates, such as <code>node_modules</code> or <code>target</code> at the top level, or deeper next to the project file that explains them, do not count.</p>
             <p>Caches follow a simpler rule. Only cleaners that drop unreferenced entries are safe: <code>uv cache prune</code> and <code>pnpm store prune</code>. Anything that wipes a whole cache, anything that takes hours to download again, and anything that may hold your own data is review, usually with a manual hint instead of an action.</p>
             <p>Build output is review as well, and it can be approved. A git-ignored <code>node_modules</code>, <code>target</code> or <code>.venv</code> is listed when its repository had no git activity for 30 days and nobody is working in it. Once you approve its exact label, sweep checks again, immediately before acting, that it is still a plain directory, still ignored by git, untouched for 24 hours, in a repository that is still inactive, with no live session and no process sitting in it. Only then is it moved to quarantine, as one item. A check that cannot run leaves the folder in place.</p>
             <p>So three things can be safe today: the uv cache, the pnpm store, and an agent worktree that passes all ten gates. Everything else waits for a person.</p>

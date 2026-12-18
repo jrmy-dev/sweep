@@ -24,6 +24,8 @@
     { key: 'scan_interval_minutes', label: 'settings.scan', unit: 'unit.minutes', hint: '', min: 5 },
     { key: 'worktree_min_age_days', label: 'settings.worktrees', unit: 'unit.days', hint: 'settings.worktreesHint', min: 1 },
     { key: 'transcript_min_age_days', label: 'settings.transcripts', unit: 'unit.days', hint: 'settings.transcriptsHint', min: 1 },
+    { key: 'temp_min_age_days', label: 'settings.temp', unit: 'unit.days', hint: 'settings.tempHint', min: 1 },
+    { key: 'max_auto_bytes_per_tick_gb', label: 'settings.budget', unit: 'unit.gb', hint: 'settings.budgetHint', min: 0 },
   ];
 
   // Only rules whose cleaner removes nothing that is still referenced can run without a person.
