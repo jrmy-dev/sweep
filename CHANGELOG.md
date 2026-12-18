@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.1](https://github.com/jrmy-dev/sweep/compare/v0.4.0...v0.4.1) (2026-12-18)
+
+### Bug Fixes
+
+* stop false worktree keeps and show honest app figures ([644f3f2](https://github.com/jrmy-dev/sweep/commit/644f3f2618bc0951308d4c36038019cb20fb206b))
+
 ## [0.4.0](https://github.com/jrmy-dev/sweep/compare/v0.3.0...v0.4.0) (2026-12-18)
 
 ### Features
