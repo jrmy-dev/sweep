@@ -124,6 +124,8 @@ export default {
   'settings.autoHint': 'Disattivato per impostazione predefinita. Se attivo, solo le regole che hai abilitato vengono eseguite senza supervisione, e ogni azione è nella cronologia.',
   'settings.rules': 'Regole eseguibili senza supervisione',
   'settings.rulesHint': 'Tutto il resto attende sempre la tua decisione in Candidati.',
+  'settings.restartContainers': 'Riavvia i container dopo la compattazione',
+  'settings.restartContainersHint': 'La compattazione del disco dati di Docker arresta tutti i container. Se attiva, quelli in esecuzione vengono riavviati al termine.',
   'settings.alert': 'Avvisa sotto',
   'settings.alertHint': 'Un avviso compare nel suggerimento dell’icona nell’area di notifica e nella barra laterale quando lo spazio libero scende sotto questo valore.',
   'settings.force': 'Svuota la quarantena sotto',

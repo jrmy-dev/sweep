@@ -125,6 +125,8 @@ export default {
   'settings.autoHint': 'Désactivé par défaut. Une fois activé, seules les règles que vous avez autorisées s’exécutent sans surveillance, et chaque action figure dans l’historique.',
   'settings.rules': 'Règles autorisées sans surveillance',
   'settings.rulesHint': 'Tout le reste attend toujours votre accord dans Candidats.',
+  'settings.restartContainers': 'Relancer les conteneurs après le compactage',
+  'settings.restartContainersHint': 'Le compactage du disque de Docker arrête tous les conteneurs. Une fois activé, ceux qui tournaient sont relancés ensuite.',
   'settings.alert': 'Alerter en dessous de',
   'settings.alertHint': 'Un avertissement s’affiche dans l’info-bulle de la zone de notification et dans la barre latérale quand l’espace libre passe sous ce seuil.',
   'settings.force': 'Libérer la quarantaine en dessous de',

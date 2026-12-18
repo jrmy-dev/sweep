@@ -124,6 +124,8 @@ export default {
   'settings.autoHint': '既定ではオフです。オンにすると、有効にしたルールだけが自動で実行され、すべての操作が履歴に記録されます。',
   'settings.rules': '自動実行を許可するルール',
   'settings.rulesHint': 'それ以外は常に「候補」で確認を待ちます。',
+  'settings.restartContainers': '圧縮後にコンテナを再起動',
+  'settings.restartContainersHint': 'Docker のデータディスクを圧縮すると、すべてのコンテナが停止します。オンにすると、実行中だったコンテナを圧縮後に再び起動します。',
   'settings.alert': '空き容量の警告しきい値',
   'settings.alertHint': '空き容量がこの値を下回ると、トレイのツールチップとサイドバーに警告が表示されます。',
   'settings.force': '隔離を早期解放するしきい値',

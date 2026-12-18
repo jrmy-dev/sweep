@@ -124,6 +124,8 @@ export default {
   'settings.autoHint': 'Off by default. When on, only the rules you enabled run unattended, and every action is in History.',
   'settings.rules': 'Rules allowed to run unattended',
   'settings.rulesHint': 'Everything else always waits for you in Candidates.',
+  'settings.restartContainers': 'Restart containers after compacting',
+  'settings.restartContainersHint': 'Compacting Docker’s data disk stops every container. When on, those that were running are started again afterwards.',
   'settings.alert': 'Alert below',
   'settings.alertHint': 'A warning appears in the tray tooltip and in the sidebar when free space drops under this.',
   'settings.force': 'Release quarantine below',

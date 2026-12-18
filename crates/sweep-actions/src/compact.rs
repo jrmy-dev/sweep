@@ -12,6 +12,7 @@ use sweep_core::size::is_reparse_point;
 use sweep_core::{Candidate, ScanConfig};
 
 use crate::clean::Run;
+use crate::config::Config;
 use crate::journal::{self, Outcome};
 use crate::{elevate, tool};
 
@@ -29,6 +30,9 @@ pub(crate) trait Host {
     /// Raises the administrator prompt, then compacts.
     fn compact(&self, file: &Path) -> Result<(), String>;
     fn start_docker(&self) -> Result<(), String>;
+    /// The containers running right now, or `None` when Docker could not say.
+    fn running_containers(&self) -> Option<Vec<String>>;
+    fn start_containers(&self, ids: &[String]) -> Result<(), String>;
 }
 
 struct Machine {
@@ -40,6 +44,12 @@ struct Machine {
 impl Machine {
     fn desktop(&self, verb: &str) -> Result<(), String> {
         tool::run(&self.docker, &["desktop".to_owned(), verb.to_owned()], &self.cwd, DOCKER_TIMEOUT).map(drop)
+    }
+
+    /// Asks Docker Desktop's own engine, never the one the user's shell points to.
+    fn engine(&self, args: &[&str]) -> Result<String, String> {
+        let args: Vec<String> = docker::ENGINE.iter().chain(args).map(|arg| (*arg).to_owned()).collect();
+        tool::output(&self.docker, &args, &self.cwd, DOCKER_TIMEOUT)
     }
 }
 
@@ -75,6 +85,18 @@ impl Host for Machine {
     fn start_docker(&self) -> Result<(), String> {
         self.desktop("start")
     }
+
+    fn running_containers(&self) -> Option<Vec<String>> {
+        let listed = self.engine(&["ps", "--quiet", "--no-trunc"]).ok()?;
+        // Ids are hexadecimal: a line of anything else is not a list to act on.
+        let id = |line: &str| line.chars().all(|c| c.is_ascii_hexdigit()).then(|| line.to_owned());
+        listed.lines().map(str::trim).filter(|line| !line.is_empty()).map(id).collect()
+    }
+
+    fn start_containers(&self, ids: &[String]) -> Result<(), String> {
+        let args: Vec<&str> = std::iter::once("start").chain(ids.iter().map(String::as_str)).collect();
+        self.engine(&args).map(drop)
+    }
 }
 
 /// Opening the file while refusing to share it only succeeds when nobody else has it open.
@@ -108,10 +130,14 @@ pub(crate) fn run(run: &mut Run, config: &ScanConfig, candidate: &Candidate) -> 
         return run.skip(candidate, "docker was not found on PATH".into());
     };
     let host = Machine { docker, cwd: run.state.root.clone() };
-    compact(run, config, candidate, &host)
+    // Settings that cannot be read fall back to the default, which is to restart.
+    let restart = Config::load(run.state).map_or(true, |config| config.restart_containers);
+    compact(run, config, candidate, &host, restart)
 }
 
-pub(crate) fn compact(run: &mut Run, config: &ScanConfig, candidate: &Candidate, host: &dyn Host) -> io::Result<()> {
+/// `restart` starts again the containers that were running: Docker only brings back those
+/// with a restart policy.
+pub(crate) fn compact(run: &mut Run, config: &ScanConfig, candidate: &Candidate, host: &dyn Host, restart: bool) -> io::Result<()> {
     // Worked out again rather than taken from the candidate, which comes from a report on disk.
     let (folder, file) = docker::data_disk(config);
     if candidate.path != folder {
@@ -127,6 +153,8 @@ pub(crate) fn compact(run: &mut Run, config: &ScanConfig, candidate: &Candidate,
     let Some(was_running) = host.docker_running() else {
         return run.skip(candidate, "could not read the process table".into());
     };
+    // Listed before anything stops; `None` when Docker would not say.
+    let containers = if was_running && restart { host.running_containers() } else { Some(Vec::new()) };
     let size = |file: &Path| fs::metadata(file).map_or(0, |meta| meta.len());
     let before = size(&file);
 
@@ -152,8 +180,16 @@ pub(crate) fn compact(run: &mut Run, config: &ScanConfig, candidate: &Candidate,
     // diskpart fed through a pipe does not reliably report a failure: an unchanged file says more.
     let unchanged = (compacted.is_ok() && entry.bytes == 0)
         .then(|| "the file did not shrink: nothing was left to hand back, or diskpart could not compact it".to_owned());
+    let left_stopped = match (&restarted, containers) {
+        // Without Docker there is nothing to start them in; the note below says so.
+        (Err(_), _) => None,
+        (Ok(()), None) => Some("the running containers could not be listed, so none was started again".to_owned()),
+        (Ok(()), Some(ids)) if ids.is_empty() => None,
+        (Ok(()), Some(ids)) => host.start_containers(&ids).err().map(|e| format!("not every container was started again: {e}")),
+    };
     let not_restarted = restarted.err().map(|e| format!("Docker Desktop did not start again, start it by hand: {e}"));
-    entry.note = Some([unchanged, not_restarted].into_iter().flatten().collect::<Vec<_>>().join("; ")).filter(|note| !note.is_empty());
+    entry.note =
+        Some([unchanged, not_restarted, left_stopped].into_iter().flatten().collect::<Vec<_>>().join("; ")).filter(|note| !note.is_empty());
     entry.outcome = match compacted {
         Ok(()) => Outcome::Done,
         Err(error) => Outcome::Failed { error },
@@ -178,12 +214,23 @@ mod tests {
         released: bool,
         compacts: Result<(), String>,
         starts: bool,
+        containers: Option<Vec<String>>,
+        restarts: bool,
         steps: RefCell<Vec<&'static str>>,
     }
 
     impl Fake {
         fn working() -> Self {
-            Self { running: Some(true), stops: true, released: true, compacts: Ok(()), starts: true, steps: RefCell::default() }
+            Self {
+                running: Some(true),
+                stops: true,
+                released: true,
+                compacts: Ok(()),
+                starts: true,
+                containers: Some(vec!["a1".into(), "b2".into()]),
+                restarts: true,
+                steps: RefCell::default(),
+            }
         }
 
         fn step(&self, name: &'static str, ok: bool) -> Result<(), String> {
@@ -215,6 +262,16 @@ mod tests {
 
         fn start_docker(&self) -> Result<(), String> {
             self.step("start", self.starts)
+        }
+
+        fn running_containers(&self) -> Option<Vec<String>> {
+            self.steps.borrow_mut().push("list");
+            self.containers.clone()
+        }
+
+        fn start_containers(&self, ids: &[String]) -> Result<(), String> {
+            assert_eq!(Some(ids), self.containers.as_deref());
+            self.step("restart", self.restarts)
         }
     }
 
@@ -249,8 +306,12 @@ mod tests {
         }
 
         fn compact(&self, host: &Fake) -> journal::Entry {
+            self.compact_with(host, true)
+        }
+
+        fn compact_with(&self, host: &Fake, restart: bool) -> journal::Entry {
             let mut run = Run::for_test(&self.state, Trigger::Manual);
-            compact(&mut run, &self.config, &self.candidate, host).unwrap();
+            compact(&mut run, &self.config, &self.candidate, host, restart).unwrap();
             run.entries.remove(0)
         }
 
@@ -270,7 +331,7 @@ mod tests {
         let fx = Fixture::new("flow");
         let host = Fake::working();
         let done = fx.compact(&host);
-        assert_eq!(*host.steps.borrow(), ["stop", "wait", "compact", "start"]);
+        assert_eq!(*host.steps.borrow(), ["list", "stop", "wait", "compact", "start", "restart"]);
         assert_eq!((&done.outcome, done.bytes, done.action.as_str(), done.note.as_deref()), (&Outcome::Done, 600, "compact_disk", None));
         assert_eq!(done.path, docker::data_disk(&fx.config).1);
         // Write-ahead: the intent, with how to recover, is on disk before Docker is touched.
@@ -283,9 +344,9 @@ mod tests {
     fn docker_comes_back_after_every_failure() {
         let declined = Err("the administrator prompt was declined".to_owned());
         let cases = [
-            (Fake { compacts: declined, ..Fake::working() }, vec!["stop", "wait", "compact", "start"], "declined"),
-            (Fake { released: false, ..Fake::working() }, vec!["stop", "wait", "start"], "still in use"),
-            (Fake { stops: false, ..Fake::working() }, vec!["stop", "start"], "did not stop"),
+            (Fake { compacts: declined, ..Fake::working() }, vec!["list", "stop", "wait", "compact", "start", "restart"], "declined"),
+            (Fake { released: false, ..Fake::working() }, vec!["list", "stop", "wait", "start", "restart"], "still in use"),
+            (Fake { stops: false, ..Fake::working() }, vec!["list", "stop", "start", "restart"], "did not stop"),
         ];
         for (index, (host, steps, error)) in cases.into_iter().enumerate() {
             let fx = Fixture::new(&format!("failure-{index}"));
@@ -317,6 +378,33 @@ mod tests {
         // The compaction itself worked: the result says so, and the note says what is left to do.
         assert_eq!((&done.outcome, done.bytes), (&Outcome::Done, 600));
         assert!(done.note.as_deref().is_some_and(|note| note.contains("start it by hand")), "{:?}", done.note);
+    }
+
+    #[test]
+    fn containers_are_started_again_only_when_asked_and_only_in_a_docker_that_is_back() {
+        let steps = |name: &str, host: Fake, restart: bool| {
+            let fx = Fixture::new(name);
+            let done = fx.compact_with(&host, restart);
+            assert_eq!(done.outcome, Outcome::Done);
+            (host.steps.take(), done.note)
+        };
+        // The option is off: Docker is not even asked what runs.
+        assert_eq!(steps("containers-off", Fake::working(), false), (vec!["stop", "wait", "compact", "start"], None));
+        // Nothing was running, so there is nothing to start.
+        let idle = Fake { containers: Some(Vec::new()), ..Fake::working() };
+        assert_eq!(steps("containers-none", idle, true), (vec!["list", "stop", "wait", "compact", "start"], None));
+        // Docker did not come back: no container can be started in it.
+        let (ran, note) = steps("containers-down", Fake { starts: false, ..Fake::working() }, true);
+        assert_eq!(ran, ["list", "stop", "wait", "compact", "start"]);
+        assert!(note.is_some_and(|note| note.contains("start it by hand") && !note.contains("container")));
+
+        // A list that could not be read, or a start that failed, is said in the journal.
+        let (ran, note) = steps("containers-unlisted", Fake { containers: None, ..Fake::working() }, true);
+        assert_eq!(ran, ["list", "stop", "wait", "compact", "start"]);
+        assert!(note.is_some_and(|note| note.contains("could not be listed")));
+        let (ran, note) = steps("containers-failed", Fake { restarts: false, ..Fake::working() }, true);
+        assert_eq!(ran.last(), Some(&"restart"));
+        assert!(note.is_some_and(|note| note.contains("not every container")));
     }
 
     #[test]

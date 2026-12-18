@@ -17,7 +17,7 @@ const DF_TIMEOUT: Duration = Duration::from_secs(60);
 /// Docker Desktop's own engine, whatever `DOCKER_HOST` or `docker context use` currently point
 /// to: a remote engine has nothing to do with the disk measured here, and must never be pruned
 /// in its place. The flag overrides both.
-const ENGINE: [&str; 2] = ["--context", "desktop-linux"];
+pub const ENGINE: [&str; 2] = ["--context", "desktop-linux"];
 
 /// What Docker says its prune commands would free inside the data disk, in bytes.
 #[derive(Debug, Default, PartialEq)]

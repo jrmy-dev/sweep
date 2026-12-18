@@ -125,6 +125,7 @@ What happens, in order:
 2. sweep waits until nothing has the disk open. If another WSL distribution keeps it open, the run fails and says so; sweep never runs `wsl --shutdown` for you.
 3. Windows asks for administrator rights, for `cmd.exe` (Windows Command Processor). It runs two `diskpart` commands, `select vdisk` and `compact vdisk`, on that one file. The commands are fixed in the command line: there is no script file that another program could change.
 4. Docker Desktop is started again, whether the compaction worked, failed or was declined.
+5. The containers that were running are started again. Docker itself only brings back those with a restart policy; set `restart_containers = false` to leave the others stopped.
 
 The journal records what the file actually lost. To do it by hand instead: quit Docker Desktop, run `wsl --shutdown`, then in an administrator terminal start `diskpart` and enter `select vdisk file="%LOCALAPPDATA%\Docker\wsl\disk\docker_data.vhdx"` with the path written out in full, then `compact vdisk`.
 
@@ -178,6 +179,7 @@ Settings live in `config.toml` in the state directory, `%LOCALAPPDATA%\sweep` by
 | `worktree_min_age_days` | `3` | 1 to 3,650 | A worktree active more recently is never `safe`. |
 | `temp_min_age_days` | `7` | 1 to 3,650 | Age after which temp entries are counted. |
 | `transcript_min_age_days` | `14` | 1 to 3,650 | Age after which session history is counted. |
+| `restart_containers` | `true` | | After Docker's data disk is compacted, start again the containers that were running before it. |
 
 ### Automatic cleaning
 

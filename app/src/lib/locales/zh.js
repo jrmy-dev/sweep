@@ -124,6 +124,8 @@ export default {
   'settings.autoHint': '默认关闭。开启后，只有你启用的规则会自动运行，所有操作都会记入历史记录。',
   'settings.rules': '允许自动运行的规则',
   'settings.rulesHint': '其余项目始终在“候选项”中等待你确认。',
+  'settings.restartContainers': '压缩后重新启动容器',
+  'settings.restartContainersHint': '压缩 Docker 数据磁盘会停止所有容器。开启后，之前正在运行的容器会在压缩完成后重新启动。',
   'settings.alert': '可用空间提醒阈值',
   'settings.alertHint': '可用空间低于此值时，托盘提示和侧边栏会显示警告。',
   'settings.force': '提前释放隔离区的阈值',

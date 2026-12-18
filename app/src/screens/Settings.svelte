@@ -101,6 +101,13 @@
         <p class="muted">{t('settings.rulesHint')}</p>
       </div>
     </div>
+    <div class="field">
+      <label for="restart">{t('settings.restartContainers')}</label>
+      <div>
+        <span class="control"><input id="restart" type="checkbox" bind:checked={config.restart_containers} /></span>
+        <p class="muted">{t('settings.restartContainersHint')}</p>
+      </div>
+    </div>
     {#each fields as f (f.key)}
       <div class="field">
         <label for={f.key}>{t(f.label)}</label>

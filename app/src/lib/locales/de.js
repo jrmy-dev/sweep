@@ -124,6 +124,8 @@ export default {
   'settings.autoHint': 'Standardmäßig aus. Wenn aktiv, laufen nur die von dir erlaubten Regeln unbeaufsichtigt, und jede Aktion steht im Verlauf.',
   'settings.rules': 'Regeln, die unbeaufsichtigt laufen dürfen',
   'settings.rulesHint': 'Alles andere wartet immer unter Kandidaten auf dich.',
+  'settings.restartContainers': 'Container nach dem Komprimieren neu starten',
+  'settings.restartContainersHint': 'Das Komprimieren des Docker-Datenträgers stoppt alle Container. Ist die Option aktiv, werden die zuvor laufenden danach wieder gestartet.',
   'settings.alert': 'Warnen unter',
   'settings.alertHint': 'Im Tooltip des Infobereichs und in der Seitenleiste erscheint eine Warnung, wenn der freie Speicher darunter fällt.',
   'settings.force': 'Quarantäne freigeben unter',

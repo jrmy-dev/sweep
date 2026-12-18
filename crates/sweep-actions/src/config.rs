@@ -31,6 +31,9 @@ pub struct Config {
     pub worktree_min_age_days: u64,
     pub temp_min_age_days: u64,
     pub transcript_min_age_days: u64,
+    /// After Docker's data disk is compacted, start the containers that were running before it.
+    /// Docker itself only brings back those with a restart policy.
+    pub restart_containers: bool,
 }
 
 impl Default for Config {
@@ -46,6 +49,7 @@ impl Default for Config {
             worktree_min_age_days: 3,
             temp_min_age_days: 7,
             transcript_min_age_days: 14,
+            restart_containers: true,
         }
     }
 }

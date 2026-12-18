@@ -124,6 +124,8 @@ export default {
   'settings.autoHint': 'Desactivado por defecto. Al activarlo, solo se ejecutan sin supervisión las reglas que hayas permitido, y cada acción queda en el historial.',
   'settings.rules': 'Reglas permitidas sin supervisión',
   'settings.rulesHint': 'Todo lo demás espera siempre tu decisión en Candidatos.',
+  'settings.restartContainers': 'Reiniciar los contenedores tras compactar',
+  'settings.restartContainersHint': 'Compactar el disco de datos de Docker detiene todos los contenedores. Si está activado, los que estaban en ejecución se inician de nuevo después.',
   'settings.alert': 'Avisar por debajo de',
   'settings.alertHint': 'Aparece un aviso en la descripción del icono de la bandeja y en la barra lateral cuando el espacio libre baja de este valor.',
   'settings.force': 'Liberar la cuarentena por debajo de',

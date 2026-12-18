@@ -105,6 +105,12 @@ fn matches_tool(name: &OsStr, cmd: &[OsString], program: &str) -> bool {
 /// Runs the cleaner to completion or kills it at `timeout`, and returns the last line it printed,
 /// usually its own account of what it removed. `cwd` must be a directory sweep owns.
 pub(crate) fn run(program: &Path, args: &[String], cwd: &Path, timeout: Duration) -> Result<String, String> {
+    let said = output(program, args, cwd, timeout)?;
+    Ok(said.lines().rev().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default().chars().take(200).collect())
+}
+
+/// Like `run`, and returns everything the program printed.
+pub(crate) fn output(program: &Path, args: &[String], cwd: &Path, timeout: Duration) -> Result<String, String> {
     // Files rather than pipes: nobody drains a pipe while we poll, and a full one blocks the child.
     let (said, log) = (cwd.join("cleaner-stdout.log"), cwd.join("cleaner-stderr.log"));
     let stdout = File::create(&said).map_err(|e| e.to_string())?;
@@ -130,8 +136,7 @@ pub(crate) fn run(program: &Path, args: &[String], cwd: &Path, timeout: Duration
         }
     };
     if status.success() {
-        let said = String::from_utf8_lossy(&std::fs::read(&said).unwrap_or_default()).into_owned();
-        return Ok(said.lines().rev().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default().chars().take(200).collect());
+        return Ok(String::from_utf8_lossy(&std::fs::read(&said).unwrap_or_default()).into_owned());
     }
     let stderr = String::from_utf8_lossy(&std::fs::read(&log).unwrap_or_default()).trim().chars().take(500).collect::<String>();
     Err(if stderr.is_empty() { status.to_string() } else { stderr })

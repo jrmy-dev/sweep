@@ -79,6 +79,7 @@ let config = {
   worktree_min_age_days: 3,
   temp_min_age_days: 7,
   transcript_min_age_days: 14,
+  restart_containers: true,
 };
 
 let autostart = false;
