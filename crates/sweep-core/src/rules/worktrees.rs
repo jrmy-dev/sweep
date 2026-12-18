@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -170,9 +171,14 @@ fn gates(
     let Some(unpushed) = unpushed_commits(&wt.path) else {
         return (Verdict::Review, "Could not compare commits with other branches".into());
     };
-    if unpushed > 0 {
-        return (Verdict::Keep, format!("{unpushed} commit(s) not on any remote or other branch"));
-    }
+    let squashed_into = if unpushed > 0 {
+        let Some(branch) = squash_merged_into(&wt.path) else {
+            return (Verdict::Keep, format!("{unpushed} commit(s) not on any remote or other branch"));
+        };
+        Some(branch)
+    } else {
+        None
+    };
 
     if !precious.is_empty() {
         let shown = precious.iter().take(3).copied().collect::<Vec<_>>().join(", ");
@@ -189,7 +195,11 @@ fn gates(
     if !is_idle(&wt.path, &git_dir, min_age) {
         return (Verdict::Review, "Clean and preserved, but recently active".into());
     }
-    (Verdict::Safe, "Agent worktree: clean, commits preserved elsewhere, unused and idle past the minimum age".into())
+    let reason = match squashed_into {
+        Some(branch) => format!("Agent worktree: clean, squash-merged into {branch}, unused and idle past the minimum age"),
+        None => "Agent worktree: clean, commits preserved elsewhere, unused and idle past the minimum age".into(),
+    };
+    (Verdict::Safe, reason)
 }
 
 /// Deeper in the tree, `data/build/` or `docs/dist/` are too often real content that merely
@@ -235,6 +245,115 @@ fn unpushed_commits(worktree: &Path) -> Option<u64> {
     args.extend(refs.lines().filter(|r| Some(*r) != current.as_deref()).map(str::to_owned));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     git(worktree, &args)?.trim().parse().ok()
+}
+
+/// Commits of the default branch since the merge base, among those touching the branch's files,
+/// that are searched for the squash merge.
+const SQUASH_SEARCH_DEPTH: &str = "--max-count=1000";
+
+/// The default branch that already holds the branch's whole change, as after a squash-merge PR,
+/// whose commits then sit on no other ref. Proven when one commit of that branch since the merge
+/// base has every path the branch changed identical, content and mode, to HEAD: paths the branch
+/// left alone are those of the merge base, so nothing of HEAD is lost. Only trees are compared,
+/// so nothing is written and no merge driver the repository configures can run.
+fn squash_merged_into(worktree: &Path) -> Option<String> {
+    // A detached HEAD leaves no branch behind, so its commits would become unreachable.
+    let current = git(worktree, &["symbolic-ref", "--quiet", "HEAD"])?.trim().to_owned();
+    let origin = git(worktree, &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]).map(|s| s.trim().to_owned());
+    // Local `main` or `master` may lag behind the remote branch it tracks, which then holds the squash.
+    let local = git(worktree, &["for-each-ref", "--format=%(refname)%0a%(upstream)", "refs/heads/main", "refs/heads/master"])
+        .unwrap_or_default();
+    origin
+        .into_iter()
+        .chain(local.lines().filter(|r| !r.is_empty()).map(str::to_owned))
+        .filter(|r| *r != current)
+        // `origin/HEAD` and the upstream of `main` are usually the same ref.
+        .filter({
+            let mut seen = HashSet::new();
+            move |r| seen.insert(r.clone())
+        })
+        .find(|r| holds_change(worktree, r))
+        .map(|r| r.strip_prefix("refs/heads/").or_else(|| r.strip_prefix("refs/remotes/")).unwrap_or(&r).to_owned())
+}
+
+fn holds_change(worktree: &Path, default: &str) -> bool {
+    let Some(bases) = git(worktree, &["merge-base", "--all", default, "HEAD"]) else {
+        return false;
+    };
+    // Several merge bases leave no single change to look for.
+    let [base] = bases.lines().collect::<Vec<_>>()[..] else {
+        return false;
+    };
+    // `.gitmodules` may tell diffs to hide a submodule bump, which must count as a change here.
+    let Some(diff) = git(worktree, &["diff-tree", "-r", "--no-renames", "--ignore-submodules=none", "--raw", "--no-abbrev", "-z", base, "HEAD"]) else {
+        return false;
+    };
+    let Some(wanted) = raw_entries(&diff).map(|e| e.into_iter().map(|(_, path, side)| (path, side)).collect::<HashMap<_, _>>()) else {
+        return false;
+    };
+    // A branch whose commits cancel out was never merged, whatever its net change.
+    if wanted.is_empty() {
+        return false;
+    }
+    // One pass over the default branch keeps the commits that set one of those paths exactly as
+    // HEAD has it: the squash is among them, so only they get the full comparison.
+    let range = format!("{base}..{default}");
+    // `log.follow` would turn a single-path log into rename tracking.
+    let mut args = vec![
+        "-c",
+        "log.follow=false",
+        "--literal-pathspecs",
+        "log",
+        "--no-show-signature",
+        "--no-renames",
+        "--ignore-submodules=none",
+        "--raw",
+        "--no-abbrev",
+        "-z",
+        "--format=%H",
+        SQUASH_SEARCH_DEPTH,
+        &range,
+        "--",
+    ];
+    args.extend(wanted.keys().copied());
+    let Some(log) = git(worktree, &args) else {
+        return false;
+    };
+    let Some(entries) = raw_entries(&log) else {
+        return false;
+    };
+    let candidates: HashSet<&str> =
+        entries.into_iter().filter(|(_, path, side)| wanted.get(path) == Some(side)).filter_map(|(commit, _, _)| commit).collect();
+    candidates.iter().any(|commit| changed_paths(worktree, commit).is_some_and(|differ| differ.iter().all(|p| !wanted.contains_key(p.as_str()))))
+}
+
+/// Latest commit header, path, and (mode, blob) on the new side.
+type RawEntry<'a> = (Option<&'a str>, &'a str, (&'a str, &'a str));
+
+/// Entries of `--raw -z` output; `None` when the output does not have that shape.
+fn raw_entries(out: &str) -> Option<Vec<RawEntry<'_>>> {
+    let mut entries = Vec::new();
+    let mut commit = None;
+    let mut tokens = out.split('\0');
+    while let Some(token) = tokens.next() {
+        // `log` puts the newlines around a commit header in the same token as the header.
+        for piece in token.split('\n').filter(|p| !p.is_empty()) {
+            let Some(meta) = piece.strip_prefix(':') else {
+                commit = Some(piece);
+                continue;
+            };
+            let [_, mode, _, blob, _] = meta.split(' ').collect::<Vec<_>>()[..] else {
+                return None;
+            };
+            entries.push((commit, tokens.next()?, (mode, blob)));
+        }
+    }
+    Some(entries)
+}
+
+fn changed_paths(worktree: &Path, commit: &str) -> Option<HashSet<String>> {
+    let out = git(worktree, &["diff-tree", "-r", "--no-renames", "--ignore-submodules=none", "--name-only", "-z", commit, "HEAD"])?;
+    Some(out.split('\0').filter(|p| !p.is_empty()).map(str::to_owned).collect())
 }
 
 #[cfg(test)]
@@ -454,6 +573,126 @@ mod tests {
         fs::write(wt.path.join("feature.txt"), "work").unwrap();
         fx.commit(&wt.path, "feature");
         assert_eq!(verdict(&fx.repo(), &wt, &nobody(), OLD).0, Verdict::Keep);
+    }
+
+    fn commit_files(fx: &Fixture, wt: &Worktree, files: &[(&str, &str)]) {
+        for (name, content) in files {
+            fs::write(wt.path.join(name), content).unwrap();
+            fx.commit(&wt.path, name);
+        }
+    }
+
+    fn squash_into_main(fx: &Fixture) {
+        run(&fx.repo(), &["merge", "-q", "--squash", "agent"]);
+        fx.commit(&fx.repo(), "squash agent");
+    }
+
+    #[test]
+    fn squash_merged_branch_passes() {
+        let fx = Fixture::new("squashed");
+        let wt = fx.agent_worktree();
+        commit_files(&fx, &wt, &[("a.txt", "one"), ("b.txt", "two")]);
+        squash_into_main(&fx);
+        let (verdict, reason, _) = verdict(&fx.repo(), &wt, &nobody(), OLD);
+        assert_eq!(verdict, Verdict::Safe, "{reason}");
+        assert!(reason.contains("squash-merged into main"), "{reason}");
+
+        // Later work on main touching the same file does not hide the squash commit.
+        fs::write(fx.repo().join("a.txt"), "one, revised").unwrap();
+        fx.commit(&fx.repo(), "revise");
+        assert_eq!(super::verdict(&fx.repo(), &wt, &nobody(), OLD).0, Verdict::Safe);
+
+        // Work added on the branch after the squash is in no other ref.
+        commit_files(&fx, &wt, &[("c.txt", "three")]);
+        assert_eq!(super::verdict(&fx.repo(), &wt, &nobody(), OLD).0, Verdict::Keep);
+    }
+
+    #[test]
+    fn squash_of_modified_and_deleted_files_passes() {
+        let fx = Fixture::new("squashedits");
+        fs::write(fx.repo().join("kept.txt"), "old").unwrap();
+        fs::write(fx.repo().join("gone.txt"), "old").unwrap();
+        fx.commit(&fx.repo(), "files");
+        let wt = fx.agent_worktree();
+        fs::write(wt.path.join("kept.txt"), "new").unwrap();
+        fs::remove_file(wt.path.join("gone.txt")).unwrap();
+        fx.commit(&wt.path, "edit");
+        squash_into_main(&fx);
+        let (verdict, reason, _) = verdict(&fx.repo(), &wt, &nobody(), OLD);
+        assert_eq!(verdict, Verdict::Safe, "{reason}");
+    }
+
+    #[test]
+    fn raw_entries_follow_commit_headers_and_reject_other_shapes() {
+        let (a, b) = ("1".repeat(40), "2".repeat(40));
+        let zero = "0".repeat(40);
+        let log = format!(
+            "{a}\0\n:100644 100644 {b} {a} M\0x.txt\0:100644 000000 {b} {zero} D\0y z.txt\0{b}\0\n:000000 100755 {zero} {b} A\0x.txt\0"
+        );
+        let entries = raw_entries(&log).unwrap();
+        assert_eq!(
+            entries,
+            [
+                (Some(a.as_str()), "x.txt", ("100644", a.as_str())),
+                (Some(a.as_str()), "y z.txt", ("000000", zero.as_str())),
+                (Some(b.as_str()), "x.txt", ("100755", b.as_str())),
+            ]
+        );
+        assert_eq!(raw_entries(":100644 100644 M\0x.txt\0"), None);
+        assert_eq!(raw_entries(&format!(":100644 100644 {a} {b} M")), None);
+    }
+
+    #[test]
+    fn partially_merged_or_diverged_branch_is_keep() {
+        let fx = Fixture::new("partial");
+        let wt = fx.agent_worktree();
+        commit_files(&fx, &wt, &[("a.txt", "one"), ("b.txt", "two")]);
+        // Main holds only one of the two files.
+        fs::write(fx.repo().join("a.txt"), "one").unwrap();
+        fx.commit(&fx.repo(), "half");
+        assert_eq!(verdict(&fx.repo(), &wt, &nobody(), OLD).0, Verdict::Keep);
+        // Main holds both paths, but not the branch's content.
+        fs::write(fx.repo().join("b.txt"), "other").unwrap();
+        fx.commit(&fx.repo(), "diverged");
+        assert_eq!(verdict(&fx.repo(), &wt, &nobody(), OLD).0, Verdict::Keep);
+    }
+
+    #[test]
+    fn branch_whose_commits_cancel_out_is_keep() {
+        let fx = Fixture::new("cancelled");
+        let wt = fx.agent_worktree();
+        commit_files(&fx, &wt, &[("a.txt", "one")]);
+        run(&wt.path, &["revert", "--no-edit", "HEAD"]);
+        assert_eq!(verdict(&fx.repo(), &wt, &nobody(), OLD).0, Verdict::Keep);
+    }
+
+    #[test]
+    fn squash_without_a_default_branch_is_keep() {
+        let fx = Fixture::new("nodefault");
+        let wt = fx.agent_worktree();
+        commit_files(&fx, &wt, &[("a.txt", "one")]);
+        squash_into_main(&fx);
+        run(&fx.repo(), &["branch", "-m", "main", "trunk"]);
+        let (verdict, reason, _) = verdict(&fx.repo(), &wt, &nobody(), OLD);
+        assert_eq!(verdict, Verdict::Keep);
+        assert!(reason.contains("not on any remote or other branch"), "{reason}");
+    }
+
+    #[test]
+    fn squash_merged_into_the_remote_default_branch_passes() {
+        let fx = Fixture::new("origin");
+        let wt = fx.agent_worktree();
+        commit_files(&fx, &wt, &[("a.txt", "one")]);
+        squash_into_main(&fx);
+        // Only the remote-tracking ref holds the squash: the local branch is renamed and rewound.
+        let main = git(&fx.repo(), &["rev-parse", "main"]).unwrap();
+        run(&fx.repo(), &["update-ref", "refs/remotes/origin/trunk", main.trim()]);
+        run(&fx.repo(), &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"]);
+        run(&fx.repo(), &["branch", "-m", "main", "trunk"]);
+        run(&fx.repo(), &["reset", "-q", "--hard", "HEAD~1"]);
+        let (verdict, reason, _) = verdict(&fx.repo(), &wt, &nobody(), OLD);
+        assert_eq!(verdict, Verdict::Safe, "{reason}");
+        assert!(reason.contains("squash-merged into origin/trunk"), "{reason}");
     }
 
     #[test]
