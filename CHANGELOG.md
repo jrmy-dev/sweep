@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.0](https://github.com/jrmy-dev/sweep/compare/v0.3.0...v0.4.0) (2026-12-18)
+
+### Features
+
+* start containers again after compacting Docker's disk ([7d11121](https://github.com/jrmy-dev/sweep/commit/7d11121954a8e4afb40e1084fa6a588f957af2a9))
+
 ## [0.3.0](https://github.com/jrmy-dev/sweep/compare/v0.2.0...v0.3.0) (2026-12-18)
 
 ### Features
