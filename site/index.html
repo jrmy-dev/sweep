@@ -134,7 +134,7 @@
                 <tr><th scope="row">3</th><td>Any running process has its working directory inside it</td><td class="verdict v-keep">keep</td></tr>
                 <tr><th scope="row">4</th><td>A rebase, merge, cherry-pick, revert or bisect is in progress</td><td class="verdict v-keep">keep</td></tr>
                 <tr><th scope="row">5</th><td>Uncommitted or untracked files exist</td><td class="verdict v-keep">keep</td></tr>
-                <tr><th scope="row">6</th><td>Commits exist on no remote and on no other local branch</td><td class="verdict v-keep">keep</td></tr>
+                <tr><th scope="row">6</th><td>Commits exist on no remote and on no other local branch, unless the default branch already holds every file the branch changed, as after a squash merge</td><td class="verdict v-keep">keep</td></tr>
                 <tr><th scope="row">7</th><td>Ignored files that a build cannot recreate, such as <code>.env</code> or a local database</td><td class="verdict v-review">review, by hand only</td></tr>
                 <tr><th scope="row">8</th><td>Session registry or process working directories could not be read</td><td class="verdict v-review">review</td></tr>
                 <tr><th scope="row">9</th><td>Not inside an agent-managed worktree folder</td><td class="verdict v-review">review</td></tr>

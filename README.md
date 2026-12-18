@@ -47,7 +47,7 @@ A linked git worktree goes through these gates in order. A gate that cannot run 
 | 3 | Any running process has its working directory inside it | `keep` |
 | 4 | A rebase, merge, cherry-pick, revert or bisect is in progress | `keep` |
 | 5 | Uncommitted or untracked files exist | `keep` |
-| 6 | Commits exist on no remote and on no other local branch | `keep` |
+| 6 | Commits exist on no remote and on no other local branch, unless the branch was squash-merged into the default branch (see below) | `keep` |
 | 7 | Ignored files a build cannot recreate (for example `.env`, a local database) | `review`, manual only |
 | 8 | Session registry or process working directories could not be read | `review` |
 | 9 | Not inside an agent-managed worktree folder (Claude Code, Codex, Cursor, opencode) | `review` |
@@ -55,6 +55,8 @@ A linked git worktree goes through these gates in order. A gate that cannot run 
 |   | All ten pass | `safe` |
 
 For a worktree inside its repository, only folders up to the repository's root count for gate 2: a session opened above it, such as in the home folder, does not trip it. For a worktree kept outside the repository (in `~/.claude-worktrees` or `~/.codex/worktrees`, for example), any folder containing it counts.
+
+A squash-merge PR leaves the branch's own commits on no other ref, so gate 6 also accepts a branch whose whole change is already in the default branch (the target of `origin/HEAD`, local `main` or `master`, or the remote branch they track). sweep proves it by comparing trees, without writing anything: some commit of the default branch since the merge base must have every file the branch changed exactly as the branch has it, content and mode, among the last 1000 that touch those files. It works on whole files: if the default branch changed one of those files before the squash landed, the worktree stays `keep`. So does a detached HEAD, a branch with several merge bases or with no net change, and any git error.
 
 Gate 7 is stricter than an ordinary review. `git worktree remove` deletes ignored files, and they have no other copy and no undo, so sweep never removes such a worktree itself, approved or not. The same applies when git status could not be read. The candidate lists the files and the command to run by hand once you have saved what you need.
 
