@@ -19,3 +19,24 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
     }
     command
 }
+
+/// A `Command` for a child meant to outlive its parent, with no console and outside the
+/// parent's console process group. `breakaway` also asks to leave the parent's job object,
+/// which a parent may forbid: spawning then fails, and the caller retries without it.
+pub fn background(program: impl AsRef<OsStr>, breakaway: bool) -> Command {
+    #[allow(unused_mut)]
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        // Set once: `creation_flags` replaces the previous value rather than adding to it.
+        let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | if breakaway { CREATE_BREAKAWAY_FROM_JOB } else { 0 };
+        command.creation_flags(flags);
+    }
+    #[cfg(not(windows))]
+    let _ = breakaway;
+    command
+}

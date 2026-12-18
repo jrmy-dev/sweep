@@ -5,7 +5,7 @@ mod mcp;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use sweep_actions::config::{Config, GB};
-use sweep_actions::{Entry, Outcome, State, Trigger, cache, daemon, journal, quarantine};
+use sweep_actions::{Entry, Outcome, State, Trigger, cache, daemon, journal, quarantine, session_end};
 use sweep_core::{Action, Candidate, ScanConfig, Verdict};
 
 /// How long `scan` reuses the saved report.
@@ -61,6 +61,12 @@ enum Command {
     Mcp,
     /// Print a low-disk warning for a Claude Code SessionStart hook. Read-only and instant.
     Hook,
+    /// For a Claude Code SessionEnd hook: reads the hook input on stdin and, when the session is
+    /// really ending, starts the removal of its worktree in the background. Prints nothing.
+    SessionEnd,
+    /// Remove the linked worktree holding DIR once every gate passes. Started by `session-end`.
+    #[command(hide = true)]
+    Reap { dir: std::path::PathBuf },
     /// Print how to register the MCP server, the session hook and the background task. Changes nothing.
     Install,
     /// Print the settings in use and where they are stored.
@@ -127,6 +133,10 @@ fn main() -> Result<()> {
             };
             let (run_id, entries) = sweep_actions::apply_with_lock(lock, &state, &scan_config, &plan, Trigger::Manual, &approve)?;
             print_entries(&entries);
+            // The scan above is the freshest there is: saved, `scan` and the MCP server stop
+            // listing what this run removed.
+            let mut report = report;
+            cache::save_after_run(&state, &mut report, &entries)?;
             let done = |quarantined: bool| -> u64 {
                 let matches = |e: &&Entry| e.outcome == Outcome::Done && e.quarantined_at.is_some() == quarantined;
                 entries.iter().filter(matches).map(|e| e.bytes).sum()
@@ -194,12 +204,21 @@ fn main() -> Result<()> {
                 );
             }
         }
+        // Every failure is silent: a hook that errors only adds noise to the end of a session.
+        Command::SessionEnd => {
+            let _ = start_reaper();
+        }
+        Command::Reap { dir } => {
+            let entries = session_end::reap(&state()?, &config()?, &dir)?;
+            print_entries(&entries);
+        }
         Command::Install => {
             let exe = std::env::current_exe()?;
             let exe = exe.display();
             println!("sweep changes nothing on its own. Run the lines you want.\n");
             println!("# MCP server for Claude Code (read-only tools)\nclaude mcp add sweep -- \"{exe}\" mcp\n");
             println!("# Low-disk warning at session start: add to the hooks section of your Claude Code settings\n{{ \"hooks\": {{ \"SessionStart\": [{{ \"hooks\": [{{ \"type\": \"command\", \"command\": \"\\\"{}\\\" hook\" }}] }}] }} }}\n", exe.to_string().replace('\\', "\\\\"));
+            println!("# Optional: when a session ends, remove its worktree if every gate passes (clean, commits kept elsewhere, unused).\n# This one changes the disk, journaled like any clean: add it only if you want that.\n{{ \"hooks\": {{ \"SessionEnd\": [{{ \"hooks\": [{{ \"type\": \"command\", \"command\": \"\\\"{}\\\" session-end\", \"timeout\": 10 }}] }}] }} }}\n", exe.to_string().replace('\\', "\\\\"));
             println!("# Background scans: the Sweep desktop app runs them from the tray and never opens a terminal.\n# To start it at logon, open the app, go to Settings and turn on \"Start with Windows\".");
         }
         Command::Config => {
@@ -256,6 +275,38 @@ fn low_free_space() -> Option<u64> {
     (free < settings.alert_free_gb.saturating_mul(GB)).then_some(free)
 }
 
+/// Claude Code gives SessionEnd hooks 1.5 s and does not wait for the session's own exit, so the
+/// removal runs in a detached process that waits for the worktree to be released.
+fn start_reaper() -> Result<()> {
+    let mut raw = String::new();
+    std::io::Read::read_to_string(&mut std::io::stdin(), &mut raw)?;
+    let input: serde_json::Value = serde_json::from_str(&raw)?;
+    // The folder the session was started in, not the hook's `cwd`: a session started in the main
+    // repository can `cd` into another session's worktree, which must not lose its age gate.
+    let (Some(project), Some(reason)) = (std::env::var_os("CLAUDE_PROJECT_DIR"), input["reason"].as_str()) else {
+        return Ok(());
+    };
+    if !session_end::ends_session(reason) {
+        return Ok(());
+    }
+    let state = state()?;
+    std::fs::create_dir_all(&state.root)?;
+    let exe = std::env::current_exe()?;
+    let spawn = |breakaway: bool| {
+        sweep_core::process::background(&exe, breakaway)
+            .arg("reap")
+            .arg(&project)
+            // Outside every repository, so that the reaper itself never holds the worktree.
+            .current_dir(&state.root)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+    };
+    spawn(true).or_else(|_| spawn(false))?;
+    Ok(())
+}
+
 fn config() -> Result<ScanConfig> {
     let mut scan = ScanConfig::from_env().context("could not locate the user profile directories")?;
     Config::load(&state()?)?.apply_to(&mut scan);
@@ -287,6 +338,7 @@ fn print_entries(entries: &[Entry]) {
         let trigger = match e.trigger {
             Trigger::Manual => "manual",
             Trigger::Daemon => "daemon",
+            Trigger::Session => "session",
         };
         let outcome = match &e.outcome {
             Outcome::Pending => "pending (no result recorded yet)".to_owned(),

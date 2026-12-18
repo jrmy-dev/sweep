@@ -17,7 +17,7 @@
 <header>
   <h1>{t('nav.history')}</h1>
   <div class="filters" role="group" aria-label={t('history.filter')}>
-    {#each ['all', 'daemon', 'manual'] as name (name)}
+    {#each ['all', 'daemon', 'manual', 'session'] as name (name)}
       <button class="btn quiet" class:on={trigger === name} aria-pressed={trigger === name} onclick={() => (trigger = name)}>{tr('trigger', name)}</button>
     {/each}
   </div>

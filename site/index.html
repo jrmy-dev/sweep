@@ -54,7 +54,7 @@
             <ul class="hero-facts">
               <li>No telemetry</li>
               <li>No account</li>
-              <li>No network calls</li>
+              <li>Sends nothing unless you ask</li>
               <li>MIT or Apache-2.0</li>
             </ul>
           </div>
@@ -270,7 +270,7 @@
           </div>
           <div>
             <h3>Does it send my data anywhere?</h3>
-            <p>No. There is no telemetry, no account and no network call in sweep. The journal, configuration, last scan and quarantine stay in a folder under your local app data. If you register the MCP server with an agent, that agent can read sizes, paths, verdicts, history and a shortened process list, and handles them like anything else it reads; see the <a href="privacy.html">privacy page</a>. A planned, optional feature may send metadata only (paths, sizes, dates, git state, never file contents) to the Claude API with your own key to explain review items. It will be off unless you enable it, and it can only make a verdict stricter.</p>
+            <p>Not on its own. There is no telemetry and no account. The journal, configuration, last scan and quarantine stay in a folder under your local app data. If you register the MCP server with an agent, that agent can read sizes, paths, verdicts, history and a shortened process list, and handles them like anything else it reads; see the <a href="privacy.html">privacy page</a>. The desktop app can also ask Claude for a second opinion on review items: it is off by default, uses your own API key, runs only when you press "Ask Claude", sends each item's label, kind, size and reason (never paths or file contents), and only shows advice that never changes what is cleaned.</p>
           </div>
           <div>
             <h3>Can an agent clean for me?</h3>

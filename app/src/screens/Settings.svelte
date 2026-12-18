@@ -55,6 +55,41 @@
     }
   }
 
+  // Also applied at once: the key goes to Windows Credential Manager, never into the config file,
+  // and the window only ever learns whether one is saved.
+  let keySaved = $state(false);
+  let keyInput = $state('');
+  let keyBusy = $state(true);
+  api
+    .aiKeySaved()
+    .then((on) => (keySaved = on), () => {})
+    .finally(() => (keyBusy = false));
+
+  async function saveKey() {
+    keyBusy = true;
+    try {
+      await api.setAiKey(keyInput);
+      keySaved = true;
+      keyInput = '';
+    } catch {
+      // Reported by the api layer.
+    } finally {
+      keyBusy = false;
+    }
+  }
+
+  async function removeKey() {
+    keyBusy = true;
+    try {
+      await api.clearAiKey();
+      keySaved = false;
+    } catch {
+      // Reported by the api layer.
+    } finally {
+      keyBusy = false;
+    }
+  }
+
   async function save() {
     saving = true;
     try {
@@ -108,6 +143,24 @@
       <div>
         <span class="control"><input id="restart" type="checkbox" bind:checked={config.restart_containers} /></span>
         <p class="muted">{t('settings.restartContainersHint')}</p>
+      </div>
+    </div>
+    <div class="field">
+      <label for="ai">{t('settings.ai')}</label>
+      <div>
+        <span class="control"><input id="ai" type="checkbox" bind:checked={config.ai_review} /></span>
+        <p class="muted">{t('settings.aiHint')}</p>
+        {#if config.ai_review}
+          <span class="control key">
+            {#if keySaved}
+              <span class="muted">{t('settings.aiKeySaved')}</span>
+              <button class="btn quiet" type="button" disabled={keyBusy} onclick={removeKey}>{t('settings.aiKeyRemove')}</button>
+            {:else}
+              <input type="password" autocomplete="off" spellcheck="false" placeholder={t('settings.aiKeyPlaceholder')} aria-label={t('settings.aiKeyPlaceholder')} bind:value={keyInput} onkeydown={(e) => e.key === 'Enter' && (e.preventDefault(), saveKey())} />
+              <button class="btn quiet" type="button" disabled={keyBusy || !keyInput.trim()} onclick={saveKey}>{t('settings.aiKeySave')}</button>
+            {/if}
+          </span>
+        {/if}
       </div>
     </div>
     {#each fields as f (f.key)}
@@ -197,6 +250,13 @@
     line-height: 16px;
     margin-top: 4px;
     text-wrap: pretty;
+  }
+  .key {
+    margin-top: 8px;
+  }
+  input[type='password'] {
+    width: 260px;
+    user-select: text;
   }
   input[type='number'] {
     width: 72px;

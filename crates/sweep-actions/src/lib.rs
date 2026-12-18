@@ -9,6 +9,7 @@ pub mod daemon;
 mod elevate;
 pub mod journal;
 pub mod quarantine;
+pub mod session_end;
 mod tool;
 
 use std::fs::{File, OpenOptions, TryLockError};

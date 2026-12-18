@@ -80,9 +80,13 @@ let config = {
   temp_min_age_days: 7,
   transcript_min_age_days: 14,
   restart_containers: true,
+  ai_review: false,
 };
 
 let autostart = false;
+// Only whether a key exists: like the backend, the mock never keeps or returns the key itself.
+let aiKeySaved = false;
+const leanings = ['likely_unused', 'unsure', 'still_used'];
 
 function clean({ safe, approve }) {
   const runs = (c) => c.action.type !== 'manual' && (c.verdict === 'safe' ? [...safe, ...approve] : c.verdict === 'review' ? approve : []).includes(c.label);
@@ -124,6 +128,21 @@ export async function mock(name, args) {
     case 'set_autostart':
       autostart = args.enabled;
       return autostart;
+    case 'ai_key_saved':
+      return aiKeySaved;
+    case 'set_ai_key':
+      if (!args.key.trim()) throw 'Paste a Claude API key first';
+      aiKeySaved = true;
+      return null;
+    case 'clear_ai_key':
+      aiKeySaved = false;
+      return null;
+    case 'ai_opinions':
+      if (!config.ai_review) throw 'The AI second opinion is turned off in Settings';
+      if (!aiKeySaved) throw 'No Claude API key is saved in Settings';
+      return candidates
+        .filter((c) => c.verdict === 'review')
+        .map((c, i) => ({ label: c.label, leaning: leanings[i % 3], why: 'Sample opinion from the preview: no request was sent.' }));
     case 'config':
       return config;
     case 'save_config': {

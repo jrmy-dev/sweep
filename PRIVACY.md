@@ -1,13 +1,13 @@
 # Privacy
 
-sweep is a local tool. This page says what it reads, what it stores and where, what an AI agent can see if you connect one, and what would change if a planned optional feature ships.
+sweep is a local tool. This page says what it reads, what it stores and where, what an AI agent can see if you connect one, and what the optional second opinion from Claude sends.
 
 ## Short version
 
-- sweep itself sends nothing anywhere. It makes no network calls, has no telemetry and needs no account.
+- sweep sends nothing anywhere on its own. It has no telemetry and needs no account.
 - What sweep writes is in one folder on your disk, plus the few items listed below for the desktop app. You can delete all of it at any time.
 - If you register sweep's MCP server or session hook with an AI agent, that agent can read what they return. This is off until you register them.
-- A planned, optional feature would send metadata (never file contents) to the Claude API with your own key. It is not implemented, and it will be off unless you turn it on.
+- The desktop app can ask Claude for a second opinion on review items. It is off by default, uses your own API key, runs only when you press its button, and sends the fields listed below, never paths or file contents.
 
 ## What sweep reads
 
@@ -42,12 +42,13 @@ The desktop app adds three things outside that folder:
 | `%LOCALAPPDATA%\dev.sweep.app\` | The WebView's own data folder (cache and local storage). |
 | The WebView's local storage, inside that folder | The interface language, once you pick one in Settings. Automatic detection stores nothing. |
 | Registry value `Sweep` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | Present only while "Start with Windows" is on. It holds the path of the app and the `--background` flag. |
+| Windows Credential Manager, entry `anthropic-api-key` of service `sweep` | Present only after you save an API key for the second opinion from Claude. "Remove key" in Settings deletes it. |
 
-The app loads its interface and fonts from its own bundle and does not contact a server.
+The app loads its interface and fonts from its own bundle. It contacts a server only for the second opinion from Claude, below.
 
 ## What leaves your machine
 
-Through sweep itself, nothing. sweep does not send data to its author or to anyone else.
+On its own, nothing. sweep does not send data to its author or to anyone else. The one outbound call is the second opinion from Claude, and only when you ask for it.
 
 Tools that sweep runs on your behalf (`uv cache prune`, `pnpm store prune`, `git worktree remove`, and for review items you approve `npm cache clean`, `pip cache purge`, `docker image prune`, `docker builder prune`, and `docker desktop stop`, `diskpart`, `docker desktop start` and `docker start` to compact Docker's data disk) are your own installed tools and behave as they normally do.
 
@@ -57,21 +58,19 @@ sweep can expose information to an AI coding agent in two ways. Neither is activ
 
 - **MCP server (`sweep mcp`).** A local program the agent starts and talks to over standard input and output. It gives the agent read access to: free and total disk space, the last scan (labels, paths, sizes, verdicts, reasons and actions), the 50 most recent journal entries (including paths), and a shortened list of leftover processes (pid, name, memory, age, and the program with its script name; no arguments and no working directory). It cannot clean, restore or change settings.
 - **Session hook (`sweep hook`).** When disk space is low, it prints one line with the amount of free space for the agent to read. Otherwise it prints nothing.
+- **Session end hook (`sweep session-end`).** Reads the folder the session was started in and the end reason Claude Code passes to the hook, and may remove the worktree around that folder as described in the README. It sends nothing to the agent.
 
 Whatever an agent reads this way becomes part of its conversation and is handled by that agent's provider under their terms, like anything else the agent reads on your machine. sweep has no control over it from there.
 
-## Planned: optional AI explanations
+## Second opinion from Claude (desktop app, optional)
 
-Status: planned, not implemented.
+The desktop app can ask Claude whether each `review` item looks unused. It does nothing until you turn on "Second opinion from Claude" in Settings and save an Anthropic API key, and then only when you press "Ask Claude" on the Candidates screen.
 
-The idea is to help with `review` items by asking a model to explain what an item is. If it ships:
-
-- it will be opt-in, off by default, and will use an API key that you provide; requests go from your machine to the Claude API under your own account and its terms;
-- it will send metadata only: paths, sizes, dates and git state (for example "clean, 0 unpushed commits");
-- it will never send file contents;
-- its answer will only be able to make a verdict stricter (for example `review` to `keep`), never looser.
-
-This page will be updated with the exact fields before the feature is released.
+- **Where it goes.** One request from your machine to the Claude API (`api.anthropic.com`, model Claude Haiku), under your own Anthropic account, its terms and its billing.
+- **What it sends.** For each `review` item of the last scan, up to 40: its label, its kind, its size in bytes, and the one-sentence reason sweep gave. A label can hold a folder, repository or WSL distribution name, and a reason can hold a branch name or the names of a few ignored files. It also sends the interface language, so the answer comes back in it.
+- **What it never sends.** Paths, file contents, the planned action, `safe` or `keep` items, the journal, process lists or anything else.
+- **The key.** Stored in Windows Credential Manager, never in `config.toml`, the journal or the scan. "Remove key" deletes it. Turning the setting off keeps the key but sends nothing.
+- **The answer.** Shown next to each item and kept in memory only, until the next scan or clean. It never changes a verdict, never selects an item and never reaches the background loop, the CLI or the MCP server: what gets cleaned is decided the same way with or without it.
 
 ## Deleting everything
 
@@ -80,7 +79,7 @@ This page will be updated with the exact fields before the feature is released.
 3. If you registered them, remove the MCP server and the session hook from your agent's settings.
 4. Restore anything you still want from the quarantine with `sweep undo <run-id>` (`sweep history` lists the run ids).
 5. Delete the state directory, `%LOCALAPPDATA%\sweep`. This permanently deletes the quarantine with it.
-6. If you used the desktop app, also delete the `dev.sweep.app` folder under `%LOCALAPPDATA%`.
+6. If you used the desktop app, also delete the `dev.sweep.app` folder under `%LOCALAPPDATA%`, and if you saved an API key, remove it in Settings first (or delete the `sweep` entry in Windows Credential Manager).
 
 Removing the binaries then leaves nothing of sweep behind.
 

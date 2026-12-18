@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use sweep_core::Candidate;
-use sweep_core::size::{dir_size, is_reparse_point, is_tree_older};
+use sweep_core::size::{dir_size, is_reparse_point, is_tree_older, units};
 
 use crate::clean::{OVER_BUDGET, RETRY_AFTER_MS, Run};
 use crate::config::Config;
@@ -33,27 +33,24 @@ pub fn expiry_ms(created_ms: u64, config: &Config, under_pressure: bool) -> u64 
 /// A rename keeps the data on disk: space is only freed when the quarantine is purged.
 pub(crate) fn move_stale_children(run: &mut Run, candidate: &Candidate, min_age: Duration) -> io::Result<()> {
     let now = SystemTime::now();
-    let children = match fs::read_dir(&candidate.path) {
-        Ok(children) => children,
-        Err(e) => {
-            let entry = run.entry(candidate, candidate.path.clone(), 0, Outcome::Failed { error: e.to_string() });
-            return run.record(entry);
-        }
-    };
-    for (index, child) in children.flatten().enumerate() {
-        let Ok(meta) = child.metadata() else { continue };
+    if let Err(e) = fs::read_dir(&candidate.path) {
+        let entry = run.entry(candidate, candidate.path.clone(), 0, Outcome::Failed { error: e.to_string() });
+        return run.record(entry);
+    }
+    // The same entries the scan measured, per-session folders included.
+    for (index, original) in units(&candidate.path).into_iter().enumerate() {
+        let Ok(meta) = fs::symlink_metadata(&original) else { continue };
         // The size computation never counts links, so moving one would act on something the user
         // was not shown; it would also break whatever resolves through the link.
         if meta.file_type().is_symlink() || is_reparse_point(&meta) {
             continue;
         }
-        let original = child.path();
         if !is_tree_older(&original, &meta, now, min_age) {
             continue;
         }
         // The journal is JSON: a name that is not valid Unicode cannot be written back exactly,
         // and an item that cannot be journaled could never be restored.
-        let Some(name) = child.file_name().to_str().map(str::to_owned) else {
+        let Some(name) = original.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
             let reason = "name is not valid Unicode, so the move could not be journaled".into();
             let lossy = PathBuf::from(original.to_string_lossy().into_owned());
             let entry = run.entry(candidate, lossy, 0, Outcome::Skipped { reason });

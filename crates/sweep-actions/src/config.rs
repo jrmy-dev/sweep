@@ -34,6 +34,9 @@ pub struct Config {
     /// After Docker's data disk is compacted, start the containers that were running before it.
     /// Docker itself only brings back those with a restart policy.
     pub restart_containers: bool,
+    /// Lets the desktop app send `review` items' metadata to the Claude API for a second
+    /// opinion. Off by default; the opinion never changes a verdict or what gets cleaned.
+    pub ai_review: bool,
 }
 
 impl Default for Config {
@@ -50,6 +53,7 @@ impl Default for Config {
             temp_min_age_days: 7,
             transcript_min_age_days: 14,
             restart_containers: true,
+            ai_review: false,
         }
     }
 }

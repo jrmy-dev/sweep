@@ -1,15 +1,16 @@
 //! Desktop shell: a tray icon that opens the window on demand. The window is destroyed when
 //! closed, so no WebView stays in memory while the app idles in the tray.
 
+mod ai;
+
 use std::fs;
-use std::path::Path;
 use std::time::Duration;
 
 use serde::Serialize;
 use sweep_actions::config::Config;
 use sweep_actions::{Entry, Outcome, State, Trigger, cache, journal, quarantine};
 use sweep_core::processes::Leftover;
-use sweep_core::{Action, Candidate, Kind, ScanConfig, ScanReport, disk, size};
+use sweep_core::{ScanConfig, ScanReport, disk, size};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
@@ -81,8 +82,17 @@ async fn report(fresh: bool) -> CommandResult<ScanReport> {
     blocking(move || {
         // One scan at a time: several screens ask for the report at once, and a second caller
         // should find the first one's fresh result instead of walking the disk again.
-        let _running = SCAN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let state = state()?;
+        let _running = match SCAN.try_lock() {
+            Ok(running) => running,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            // The background pass scans as soon as the app starts and takes minutes: the last
+            // report, whatever its age, beats an empty window. Its date is shown beside it.
+            Err(std::sync::TryLockError::WouldBlock) => match cache::load(&state) {
+                Some(report) if !fresh => return Ok(report),
+                _ => SCAN.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
+            },
+        };
         let max_age = if fresh { Duration::ZERO } else { REPORT_MAX_AGE };
         cache::scan_cached(&state, &scan_config(&state)?, max_age).map_err(text)
     })
@@ -121,6 +131,7 @@ fn history_row(entry: Entry) -> Option<HistoryRow> {
         trigger: match entry.trigger {
             Trigger::Manual => "manual",
             Trigger::Daemon => "daemon",
+            Trigger::Session => "session",
         },
         label: entry.label,
         action: entry.action,
@@ -241,39 +252,6 @@ fn selection<'a>(candidates: &'a [sweep_core::Candidate], safe: &[String], appro
     plan
 }
 
-/// Brings a report up to date with a run, given the labels it acted on. By label rather than
-/// by path: Docker's rows share the one disk they all work in.
-fn after_clean(candidates: &mut Vec<Candidate>, acted: &[&str], measure: impl Fn(&Path) -> u64) {
-    let mut pruned = Vec::new();
-    candidates.retain_mut(|c| {
-        if !acted.contains(&c.label.as_str()) {
-            return true;
-        }
-        match c.action {
-            // The size of the disk says nothing about what is left to prune inside it.
-            Action::RunCommand { .. } if c.kind == Kind::VirtualDisk => {
-                pruned.push((c.path.clone(), c.bytes));
-                false
-            }
-            // A cleaned cache and a compacted disk are still there, smaller.
-            Action::RunCommand { .. } | Action::CompactDisk => {
-                c.bytes = measure(&c.path);
-                c.bytes > 0
-            }
-            // Quarantined items and removed worktrees are gone from their original place.
-            _ => false,
-        }
-    });
-    // What a prune freed inside a disk is now for compacting that disk to hand back, unless
-    // this very run compacted it: it was measured after the fact above.
-    for (path, bytes) in pruned {
-        let waiting = |c: &&mut Candidate| c.path == path && c.action == Action::CompactDisk && !acted.contains(&c.label.as_str());
-        if let Some(disk) = candidates.iter_mut().find(waiting) {
-            disk.bytes += bytes;
-        }
-    }
-}
-
 #[derive(Serialize)]
 struct CleanSummary {
     run_id: String,
@@ -314,12 +292,8 @@ async fn clean(safe: Vec<String>, approve: Vec<String>) -> CommandResult<CleanSu
             quarantined_bytes: bytes(true),
             freed_bytes: bytes(false),
         };
-        // Only what was acted on changed, so those entries are re-measured instead of walking the
-        // whole disk a second time.
-        let acted: Vec<&str> = entries.iter().filter(|e| e.outcome == Outcome::Done).map(|e| e.label.as_str()).collect();
         let mut report = report;
-        after_clean(&mut report.candidates, &acted, size::dir_size);
-        cache::save(&state, &report).map_err(text)?;
+        cache::save_after_run(&state, &mut report, &entries).map_err(text)?;
         Ok(summary)
     })
     .await
@@ -429,6 +403,38 @@ async fn set_autostart(enabled: bool) -> CommandResult<bool> {
     .await
 }
 
+#[tauri::command]
+async fn ai_key_saved() -> CommandResult<bool> {
+    blocking(|| Ok(ai::KeyStore::get(&ai::CredentialManager)?.is_some())).await
+}
+
+/// The key goes one way only: no command ever hands it back to the window.
+#[tauri::command]
+async fn set_ai_key(key: String) -> CommandResult<()> {
+    let key = key.trim().to_owned();
+    if key.is_empty() {
+        return Err("Paste a Claude API key first".to_owned());
+    }
+    blocking(move || ai::KeyStore::set(&ai::CredentialManager, &key)).await
+}
+
+#[tauri::command]
+async fn clear_ai_key() -> CommandResult<()> {
+    blocking(|| ai::KeyStore::clear(&ai::CredentialManager)).await
+}
+
+/// Asks about the last saved report: the one the candidates screen shows.
+#[tauri::command]
+async fn ai_opinions(language: String) -> CommandResult<Vec<ai::Opinion>> {
+    let (enabled, report) = blocking(|| {
+        let state = state()?;
+        let enabled = Config::load(&state).map_err(text)?.ai_review;
+        Ok((enabled, cache::load(&state).ok_or("Scan first: there is no report to ask about")?))
+    })
+    .await?;
+    ai::opinions(enabled, &ai::CredentialManager, &ai::Claude, &report.candidates, &language).await
+}
+
 fn open_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.set_focus();
@@ -447,7 +453,7 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| open_window(app)))
         .invoke_handler(tauri::generate_handler![
             status, report, history, quarantine, leftovers, config, save_config, clean, restore,
-            purge_run, autostart, set_autostart
+            purge_run, autostart, set_autostart, ai_key_saved, set_ai_key, clear_ai_key, ai_opinions
         ])
         .setup(|app| {
             let open = MenuItem::with_id(app, "open", "Open Sweep", true, None::<&str>)?;
@@ -491,7 +497,7 @@ mod tests {
     use sweep_actions::{Entry, Outcome, Trigger};
     use sweep_core::{Action, Candidate, Kind, Verdict};
 
-    use super::{after_clean, history_row, purge_summary, selection};
+    use super::{history_row, purge_summary, selection};
 
     fn candidate(label: &str, verdict: Verdict) -> Candidate {
         Candidate {
@@ -529,37 +535,6 @@ mod tests {
         let found = [artifact];
         assert!(selection(&found, &["node_modules (repo)".to_owned()], &[]).is_empty());
         assert_eq!(selection(&found, &[], &["node_modules (repo)".to_owned()]).len(), 1);
-    }
-
-    #[test]
-    fn a_report_follows_what_a_run_acted_on() {
-        let cleaner = |label: &str, kind, path: &str, bytes| Candidate {
-            kind,
-            path: path.into(),
-            bytes,
-            action: Action::RunCommand { program: "tool".into(), args: Vec::new() },
-            ..candidate(label, Verdict::Review)
-        };
-        let disk = Candidate { kind: Kind::VirtualDisk, path: "disk".into(), bytes: 300, action: Action::CompactDisk, ..candidate("Docker data disk", Verdict::Review) };
-        let moved = Candidate { path: "repo/target".into(), action: Action::QuarantinePath, ..candidate("target (repo)", Verdict::Review) };
-        let mut found = vec![
-            cleaner("Docker unused images", Kind::VirtualDisk, "disk", 600),
-            cleaner("Docker build cache", Kind::VirtualDisk, "disk", 100),
-            disk,
-            cleaner("uv cache", Kind::ToolCache, "uv", 50),
-            cleaner("npm cache", Kind::ToolCache, "npm", 40),
-            moved,
-        ];
-        let left = |path: &std::path::Path| if path.ends_with("uv") { 20 } else { 0 };
-        after_clean(&mut found, &["Docker unused images", "uv cache", "npm cache", "target (repo)"], left);
-        let rows: Vec<(&str, u64)> = found.iter().map(|c| (c.label.as_str(), c.bytes)).collect();
-        // The pruned images became space to compact; the row beside them on the same disk stays.
-        assert_eq!(rows, [("Docker build cache", 100), ("Docker data disk", 900), ("uv cache", 20)]);
-
-        // Pruned and compacted in one run: the disk is measured again, and nothing is added to it.
-        after_clean(&mut found, &["Docker build cache", "Docker data disk"], |_| 250);
-        let rows: Vec<(&str, u64)> = found.iter().map(|c| (c.label.as_str(), c.bytes)).collect();
-        assert_eq!(rows, [("Docker data disk", 250), ("uv cache", 20)]);
     }
 
     fn entry(action: &str, outcome: Outcome, quarantined_at: Option<&str>) -> Entry {

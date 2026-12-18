@@ -12,6 +12,8 @@ use crate::State;
 pub enum Trigger {
     Manual,
     Daemon,
+    /// A Claude Code `SessionEnd` hook, for the worktree of the session that ended.
+    Session,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

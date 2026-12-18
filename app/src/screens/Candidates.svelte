@@ -1,7 +1,7 @@
 <script>
   import { api } from '../lib/api.js';
   import { sizeText } from '../lib/format.js';
-  import { t } from '../lib/i18n.svelte.js';
+  import { locale, t } from '../lib/i18n.svelte.js';
   import Size from '../lib/Size.svelte';
   import Verdict from '../lib/Verdict.svelte';
 
@@ -16,6 +16,11 @@
 
   api.report().then((r) => (report = r), () => (report = null));
   api.status().then((s) => (quarantineDays = s.quarantine_days), () => {});
+
+  // Claude's opinion is advice beside a row: it never ticks a box or changes a verdict.
+  let aiReady = $state(false);
+  let opinions = $state(new Map());
+  Promise.all([api.config(), api.aiKeySaved()]).then(([c, key]) => (aiReady = c.ai_review && key), () => {});
 
   const all = $derived(report?.candidates ?? []);
   const groups = $derived(['safe', 'review', 'keep'].map((verdict) => ({ verdict, rows: all.filter((c) => c.verdict === verdict) })).filter((g) => g.rows.length));
@@ -54,9 +59,22 @@
     else approved = next;
   }
 
+  async function ask() {
+    busy = 'ai';
+    try {
+      opinions = new Map((await api.aiOpinions(locale())).map((o) => [o.label, o]));
+    } catch {
+      // Reported by the api layer.
+    } finally {
+      busy = null;
+    }
+  }
+
   async function scan() {
     busy = 'scan';
     result = null;
+    // Opinions were about the previous list; a new scan may have changed the reasons.
+    opinions = new Map();
     try {
       report = await api.report(true);
     } catch {
@@ -74,6 +92,7 @@
       // rescans, and a row ticked as safe must not count as an approval if it has become review.
       const labels = (verdict) => selected.filter((c) => c.verdict === verdict).map((c) => c.label);
       result = await api.clean(labels('safe'), labels('review'));
+      opinions = new Map();
       approved = new Set();
       excluded = new Set();
       // `clean` scanned and cached a new report itself: asking for a fresh one would walk the disk twice.
@@ -111,6 +130,10 @@
     <div class="group">
       <Verdict verdict={group.verdict} />
       <span class="muted">{group.rows.length} · {sizeText(group.rows.reduce((n, c) => n + c.bytes, 0))}</span>
+      {#if group.verdict === 'review' && aiReady}
+        <span class="ai muted">{opinions.size ? t('candidates.aiNote') : ''}</span>
+        <button class="btn quiet" disabled={busy !== null} onclick={ask}>{busy === 'ai' ? t('candidates.asking') : t('candidates.askAi')}</button>
+      {/if}
     </div>
     {#each group.rows as c (c.label)}
       <!-- Only a row that can be ticked is a label: a click anywhere on it toggles the box. -->
@@ -128,6 +151,10 @@ ${c.path}`}>{c.label}</span>
         <span class="bytes"><Size bytes={c.bytes} exact={c.exact} /></span>
         {#if c.action.type === 'manual'}
           <span class="hint"><strong>{t('candidates.byHand')}</strong> · {c.action.hint}</span>
+        {/if}
+        {#if opinions.has(c.label)}
+          {@const o = opinions.get(c.label)}
+          <span class="hint"><strong>{t('ai.opinion')}</strong> · {t(`ai.${o.leaning}`)} · {o.why}</span>
         {/if}
       </svelte:element>
     {/each}
@@ -173,6 +200,12 @@ ${c.path}`}>{c.label}</span>
     height: var(--row);
     margin-top: 12px;
     font-size: 12px;
+  }
+  .ai {
+    margin-left: auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .col-head + .group {
     margin-top: 0;

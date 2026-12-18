@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use rayon::prelude::*;
@@ -14,7 +14,45 @@ pub fn dir_size(path: &Path) -> u64 {
 /// Size of the top-level entries of `path` in which nothing was modified for at least `min_age`.
 pub fn stale_children_size(path: &Path, min_age: Duration) -> u64 {
     let now = SystemTime::now();
-    children_size(path, |entry, meta| is_tree_older(&entry.path(), meta, now, min_age))
+    units(path)
+        .par_iter()
+        .map(|unit| {
+            let Ok(meta) = fs::symlink_metadata(unit) else { return 0 };
+            if meta.file_type().is_symlink() || is_reparse_point(&meta) || !is_tree_older(unit, &meta, now, min_age) {
+                0
+            } else if meta.is_dir() {
+                dir_size(unit)
+            } else {
+                meta.len()
+            }
+        })
+        .sum()
+}
+
+/// Folders, relative to the one being cleaned, that hold one entry per Claude Code session: a
+/// live session writes in its own all the time, so the folder as a whole is never idle and the
+/// ended sessions' entries beside it would stay forever.
+const PER_SESSION: &[&str] = &["claude", "claude/s"];
+
+/// The entries of `path` judged one by one as stale or not: its children, except that the
+/// per-session folders are replaced by their own entries.
+pub fn units(path: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, relative: &str, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            let relative = if relative.is_empty() { name } else { format!("{relative}/{name}") };
+            let plain_dir = entry.metadata().is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink() && !is_reparse_point(&m));
+            if plain_dir && PER_SESSION.contains(&relative.as_str()) {
+                walk(&entry.path(), &relative, out);
+            } else {
+                out.push(entry.path());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(path, "", &mut out);
+    out
 }
 
 /// True when the entry and everything below it is older than `min_age`.
@@ -118,6 +156,42 @@ mod tests {
         assert_eq!(stale_children_size(&dir, Duration::from_secs(3600)), 100);
         assert_eq!(stale_files_size(&dir, Duration::from_secs(3600)), 100);
         assert_eq!(stale_files_size(&dir, Duration::ZERO), 150);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_ended_session_folder_is_stale_beside_a_live_one() {
+        let dir = std::env::temp_dir().join(format!("sweep-size-sessions-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for session in ["claude/s/ended", "claude/s/live", "claude/oldtask", "other/s/nested"] {
+            fs::create_dir_all(dir.join(session)).unwrap();
+            fs::write(dir.join(session).join("f.bin"), [0u8; 10]).unwrap();
+        }
+        let old = SystemTime::now() - Duration::from_secs(7200);
+        let backdate = |p: &Path| fs::File::options().write(true).open(p).unwrap().set_modified(old).unwrap();
+        for session in ["claude/s/ended", "claude/oldtask", "other/s/nested"] {
+            backdate(&dir.join(session).join("f.bin"));
+        }
+        // Folder times move with every entry added: only the files' ages are under test.
+        for folder in ["claude", "claude/s", "claude/s/ended", "claude/oldtask", "other", "other/s", "other/s/nested"] {
+            let mut options = fs::File::options();
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                // FILE_FLAG_BACKUP_SEMANTICS: Windows refuses to open a directory without it.
+                options.write(true).custom_flags(0x0200_0000);
+            }
+            #[cfg(not(windows))]
+            options.read(true);
+            options.open(dir.join(folder)).unwrap().set_modified(old).unwrap();
+        }
+
+        let mut found: Vec<String> =
+            units(&dir).iter().map(|p| p.strip_prefix(&dir).unwrap().to_string_lossy().replace('\\', "/")).collect();
+        found.sort();
+        assert_eq!(found, ["claude/oldtask", "claude/s/ended", "claude/s/live", "other"]);
+        // The live session keeps only its own folder: its neighbours and the unrelated `other` count.
+        assert_eq!(stale_children_size(&dir, Duration::from_secs(3600)), 30);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

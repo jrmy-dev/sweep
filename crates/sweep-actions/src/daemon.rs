@@ -91,6 +91,8 @@ fn act(
     let done = || cleaned.iter().filter(|e| e.outcome == Outcome::Done);
     let purged = || purged.iter().filter(|e| e.outcome == Outcome::Purged);
 
+    // The report was saved before cleaning: what this pass removed must not stay listed.
+    cache::record_run(state, &cleaned)?;
     let free = free_bytes(&scan_config.home);
     Ok(Status {
         at_ms: now_millis(),

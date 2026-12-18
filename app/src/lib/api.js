@@ -30,4 +30,8 @@ export const api = {
   purgeRun: (runId) => call('purge_run', { runId }),
   autostart: () => call('autostart'),
   setAutostart: (enabled) => call('set_autostart', { enabled }),
+  aiKeySaved: () => call('ai_key_saved'),
+  setAiKey: (key) => call('set_ai_key', { key }),
+  clearAiKey: () => call('clear_ai_key'),
+  aiOpinions: (language) => call('ai_opinions', { language }),
 };

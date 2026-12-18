@@ -70,6 +70,13 @@ pub(crate) fn docker_desktop_running() -> Option<bool> {
     Some(system.processes().values().any(|p| is_docker(p.name())))
 }
 
+/// Tools whose cleaner takes the cache's own lock and waits for every other process of the tool
+/// (uv: up to 5 min, then it gives up): sweep's own check would add nothing but a block that
+/// never lifts while a `uvx` MCP server stays up for the whole session.
+pub(crate) fn locks_its_cache(program: &str) -> bool {
+    program == "uv"
+}
+
 /// Launchers that work on the same cache as `program`: a running `uvx` or `npx` is installing
 /// into the very store `uv cache prune` or `npm cache clean` would empty.
 fn launchers(program: &str) -> &[&str] {
@@ -168,6 +175,14 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn only_uv_is_trusted_to_guard_its_own_cache() {
+        assert!(locks_its_cache("uv"));
+        for program in ["npm", "pnpm", "pip", "docker", "uvx"] {
+            assert!(!locks_its_cache(program), "{program}");
+        }
     }
 
     #[test]

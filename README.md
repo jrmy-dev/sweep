@@ -50,7 +50,7 @@ A linked git worktree goes through these gates in order. A gate that cannot run 
 | 6 | Commits exist on no remote and on no other local branch, unless the branch was squash-merged into the default branch (see below) | `keep` |
 | 7 | Ignored files a build cannot recreate (for example `.env`, a local database) | `review`, manual only |
 | 8 | Session registry or process working directories could not be read | `review` |
-| 9 | Not inside an agent-managed worktree folder (Claude Code, Codex, Cursor, opencode) | `review` |
+| 9 | Not inside an agent-managed worktree folder (Claude Code, Codex, Cursor, opencode, or a `<repo>.worktrees` folder next to the repository) | `review` |
 | 10 | Active within `worktree_min_age_days` | `review` |
 |   | All ten pass | `safe` |
 
@@ -60,7 +60,7 @@ A squash-merge PR leaves the branch's own commits on no other ref, so gate 6 als
 
 Gate 7 is stricter than an ordinary review. `git worktree remove` deletes ignored files, and they have no other copy and no undo, so sweep never removes such a worktree itself, approved or not. The same applies when git status could not be read. The candidate lists the files and the command to run by hand once you have saved what you need.
 
-Ignored directories that a build or install recreates (`node_modules`, `target`, `dist`, `build`, `.venv` and similar, at the top level of the worktree) do not count against gate 7. Deeper in the tree, as in a monorepo package, such a directory only counts when the folder holding it has the project file that explains it (`package.json` for `node_modules`, `Cargo.toml` for `target`, ...); `dist` and `coverage` there always count.
+Ignored directories that a build or install recreates (`node_modules`, `target`, `dist`, `build`, `.venv` and similar, at the top level of the worktree) do not count against gate 7. Deeper in the tree, as in a monorepo package, such a directory only counts when the folder holding it has the project file that explains it (`package.json` for `node_modules`, `Cargo.toml` for `target`, ...); `dist` and `coverage` there always count. Any `__pycache__` folder is recreated, at any depth. An ignored file or folder that the main worktree holds at the same path with identical content (a copied `.env` or `.claude/settings.local.json`, for example) does not count either: removing the worktree loses nothing. Files over 64 MiB and links are never compared, so they still count.
 
 ### Build output gates
 
@@ -114,6 +114,7 @@ Repositories are searched one level deep in `Documents\Github`, `source\repos`, 
 | `sweep daemon [--once]` | Background loop in a console: scans on an interval, cleans opted-in safe items if `auto_clean` is on, expires the quarantine. |
 | `sweep mcp` | Serves read-only tools to an AI agent over MCP (stdio). See [Agent integration](#agent-integration). |
 | `sweep hook` | Prints a low-disk warning for a Claude Code SessionStart hook, and nothing when space is fine. Read-only. |
+| `sweep session-end` | For a Claude Code SessionEnd hook: removes the ended session's worktree in the background if every gate passes. See [Agent integration](#agent-integration). |
 | `sweep install` | Prints the commands that register the MCP server and the session hook. Changes nothing. |
 | `sweep config` | Prints the path of the settings file and the settings in use. |
 
@@ -146,7 +147,7 @@ The desktop app shows the same scan, the journal, the quarantine and the setting
 
 ## Agent integration
 
-Both pieces are optional and inactive until you register them. `sweep install` prints the exact lines for your install path and changes nothing itself.
+Each piece is optional and inactive until you register it. `sweep install` prints the exact lines for your install path and changes nothing itself.
 
 **MCP server.** `sweep mcp` speaks MCP over stdio and exposes four tools, all read-only. An agent can look; only a person or the background loop can clean.
 
@@ -167,6 +168,8 @@ Whatever these tools return ends up in the agent's context, and so with that age
 
 **Session hook.** `sweep hook` is meant for a Claude Code `SessionStart` hook. When free space is under `alert_free_gb` it prints one line telling the agent that space is low, to avoid creating large caches or extra worktrees, and to mention `sweep clean` to you. Otherwise it prints nothing. It does not scan, clean or write anything, and any error reads as "nothing to say" so it cannot break a session start.
 
+**Worktree removal at session end.** `sweep session-end` is meant for a Claude Code `SessionEnd` hook. Unlike everything else in this section it changes the disk, so add it only if you want sessions to tidy up after themselves. When the session really ends (reason `prompt_input_exit` or `logout`; not `clear`, `resume`, or `other`, which may be a session that will be resumed) and the folder it was started in (`CLAUDE_PROJECT_DIR`, not wherever it moved to since) is inside a linked worktree of a repository under your configured roots, it starts a background process and returns at once. That process waits up to two minutes for the session and its processes to leave the worktree, then removes it through the same path as `sweep clean --apply`: every gate runs again except the age gate, which the session's end replaces, the removal is journaled with the trigger `session`, and the branch is kept. A worktree that is dirty, holds commits found nowhere else, or is still in use stays, and the journal says why. It prints nothing and any error is silent. Whether Claude Code runs the hook when a desktop session is closed or archived depends on Claude Code.
+
 ## Configuration
 
 Settings live in `config.toml` in the state directory, `%LOCALAPPDATA%\sweep` by default. `sweep config` prints the path and the values in use, and the app's Settings screen edits the same file. Missing keys fall back to their defaults, and out-of-range values are clamped when the file is read.
@@ -184,6 +187,7 @@ Settings live in `config.toml` in the state directory, `%LOCALAPPDATA%\sweep` by
 | `temp_min_age_days` | `7` | 1 to 3,650 | Age after which temp entries are counted. |
 | `transcript_min_age_days` | `14` | 1 to 3,650 | Age after which session history is counted. |
 | `restart_containers` | `true` | | After Docker's data disk is compacted, start again the containers that were running before it. |
+| `ai_review` | `false` | | Desktop app only. Shows an "Ask Claude" button on the review items; the API key itself is kept in Windows Credential Manager, not here. See [PRIVACY.md](PRIVACY.md). |
 
 ### Automatic cleaning
 
@@ -222,12 +226,12 @@ Cache locations follow the tools' own overrides where they exist (`UV_CACHE_DIR`
 - **Everything is journaled, before and after.** Each action is appended to the journal and synced to disk as an intent before the disk is touched, then again with its result. Skips and failures are recorded with their reason.
 - **Automatic cleaning is off by default and opt-in per rule.** It only ever takes `safe` items of the rules you listed, and worktree removals and quarantine moves are capped per pass.
 - **Approvals are exact.** `--approve` needs the whole label of a `review` candidate that has an action. For a worktree, the approval covers the `review` verdict you saw: if the recheck before removal finds it has turned `keep`, it is spared. For a build folder the approval holds only while every gate still passes at the moment of the move, and a gate that cannot run counts as tripped.
-- **Cleaners run defensively.** A tool's cleaner is resolved on absolute `PATH` entries only, skipped while that tool or one of its launchers is running, run at most once per 24 hours, and killed after 10 minutes.
+- **Cleaners run defensively.** A tool's cleaner is resolved on absolute `PATH` entries only, skipped while that tool or one of its launchers is running (except uv, whose own prune waits for its other processes), run at most once per 24 hours, and killed after 10 minutes.
 - **Links are not followed.** A link or junction is never measured through, and never moved on its own: a build folder that is itself one is not a candidate. Links inside a folder that is moved go with it, untouched.
 - **One run at a time.** A lock file prevents the background loop and a manual run from acting on the same items.
-- **Agents can look, not clean.** The MCP tools and the session hook are read-only.
+- **Agents can look, not clean.** The MCP tools and the session hook are read-only. The one exception is the opt-in `SessionEnd` hook, which only removes the worktree of the session that ended, through the same gates and journal as a manual clean; nothing an agent says can widen it.
 - **Processes are only listed.** `sweep ps` never ends a process.
-- **Local only.** No telemetry, no account, no network calls.
+- **Local by default.** No telemetry, no account. The only network call is the optional second opinion from Claude in the desktop app: off by default, your own API key, sent only when you press "Ask Claude", metadata only, and advice only (it never changes a verdict or what is cleaned). See [PRIVACY.md](PRIVACY.md).
 
 ## Build from source
 
@@ -258,7 +262,6 @@ Planned and not implemented yet:
 
 - Code-signed release binaries
 - winget and Scoop packages
-- Optional AI explanations for `review` items: metadata only (paths, sizes, dates, git state, never file contents), sent to the Claude API with your own key, off unless enabled, and only able to make a verdict stricter. See [PRIVACY.md](PRIVACY.md).
 
 ## How it compares
 

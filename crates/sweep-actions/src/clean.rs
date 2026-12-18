@@ -79,7 +79,7 @@ pub(crate) fn apply_locked(
         if candidate.verdict == Verdict::Safe || approved {
             execute(&mut run, config, candidate, approved)?;
         } else {
-            run.skip(candidate, "verdict is not safe".into())?;
+            run.skip(candidate, format!("verdict is not safe: {}", candidate.reason))?;
         }
     }
     Ok((run.id, run.entries))
@@ -188,7 +188,8 @@ fn run_cleaner(run: &mut Run, candidate: &Candidate, program: &str, args: &[Stri
     // Measured before the check below, not after: sizing a cache takes minutes, time in which
     // the tool could start.
     let before = dir_size(&candidate.path);
-    match tool::is_running(program) {
+    let running = if tool::locks_its_cache(program) { Some(false) } else { tool::is_running(program) };
+    match running {
         Some(false) => {}
         Some(true) => return run.skip(candidate, format!("{program} is running")),
         None => return run.skip(candidate, "could not read the process table".into()),
@@ -350,6 +351,30 @@ mod tests {
 
         // Every result has its intent line, hence twice the entries returned.
         assert_eq!(journal::read_all(&state).unwrap().len(), 2 * (2 + 2 + 2 + purged.len()));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn session_folders_are_quarantined_one_by_one_and_restored() {
+        let root = scratch("sessions");
+        let state = State { root: root.join("state") };
+        let target = root.join("target");
+        fs::create_dir_all(target.join("claude/s/ended")).unwrap();
+        fs::write(target.join("claude/s/ended/a.bin"), [0u8; 20]).unwrap();
+
+        let c = candidate(target.clone(), Verdict::Safe);
+        let (run_id, entries) = apply(&state, &config(), &[&c], Trigger::Manual, &[]).unwrap();
+        // The session's own folder moves, not `claude` around it.
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, target.join("claude/s/ended"));
+        assert!(target.join("claude/s").is_dir() && !target.join("claude/s/ended").exists());
+        let journal = journal::read_all(&state).unwrap();
+        assert_eq!(journal.iter().map(|e| &e.outcome).collect::<Vec<_>>(), [&Outcome::Pending, &Outcome::Done]);
+        assert_eq!(journal[1].path, target.join("claude/s/ended"));
+
+        let restored = quarantine::restore(&state, &run_id).unwrap();
+        assert!(restored.iter().all(|e| e.outcome == Outcome::Restored));
+        assert_eq!(fs::read(target.join("claude/s/ended/a.bin")).unwrap().len(), 20);
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -697,7 +722,7 @@ mod tests {
         for approve in [Vec::new(), approve("node_modules")] {
             assert!(plan(std::slice::from_ref(&c), &approve).is_empty());
             let (_, entries) = apply(&state, &config, &[&c], Trigger::Manual, &approve).unwrap();
-            assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason } if reason == "verdict is not safe"));
+            assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason } if reason.starts_with("verdict is not safe")));
             assert_eq!(tree(&c.path), before);
         }
         assert!(!state.quarantine_dir().exists());

@@ -42,13 +42,13 @@
   <main id="main">
     <section class="hero" aria-labelledby="privacy-title">
       <div class="wrap">
-        <p class="status">Privacy. Last updated 17 December 2026.</p>
-        <h1 id="privacy-title">sweep sends nothing anywhere.</h1>
-        <p class="lead">sweep is a local tool. It makes no network calls, has no telemetry and needs no account. This page says what it reads, what it stores and where, what an AI agent can see if you connect one, and what would change if a planned optional feature ships.</p>
+        <p class="status">Privacy. Last updated 18 December 2026.</p>
+        <h1 id="privacy-title">sweep sends nothing unless you ask.</h1>
+        <p class="lead">sweep is a local tool. It has no telemetry, needs no account and sends nothing on its own. This page says what it reads, what it stores and where, what an AI agent can see if you connect one, and what the optional second opinion from Claude sends.</p>
         <ul class="hero-facts">
           <li>No telemetry</li>
           <li>No account</li>
-          <li>No network calls</li>
+          <li>Network only when you ask</li>
           <li>Agents read-only, opt-in</li>
         </ul>
       </div>
@@ -108,8 +108,9 @@
             <div><dt>WebView data folder</dt><dd><code>%LOCALAPPDATA%\dev.sweep.app</code> holds the WebView's own cache and local storage.</dd></div>
             <div><dt>Language preference</dt><dd>Kept in the WebView's local storage, inside that folder, once you pick a language in Settings. Automatic detection stores nothing.</dd></div>
             <div><dt>Start with Windows</dt><dd>While the switch is on, a value named <code>Sweep</code> exists under <code>HKCU\Software\Microsoft\Windows\CurrentVersion\Run</code>. It holds the path of the app and the <code>--background</code> flag.</dd></div>
+            <div><dt>API key</dt><dd>Only if you save one for the second opinion from Claude: an entry <code>anthropic-api-key</code> of service <code>sweep</code> in Windows Credential Manager. "Remove key" in Settings deletes it.</dd></div>
           </dl>
-          <p class="note block">The app loads its interface and fonts from its own bundle and does not contact a server.</p>
+          <p class="note block">The app loads its interface and fonts from its own bundle. It contacts a server only for the second opinion from Claude, below.</p>
         </div>
       </div>
     </section>
@@ -122,7 +123,7 @@
         </div>
         <div>
           <div class="prose">
-            <p><strong>Through sweep itself, nothing.</strong> sweep does not send data to its author or to anyone else.</p>
+            <p><strong>On its own, nothing.</strong> sweep does not send data to its author or to anyone else. The one outbound call is the second opinion from Claude, and only when you ask for it.</p>
             <p>The tools sweep runs on your behalf are your own installed tools and behave as they normally do: <code>uv cache prune</code>, <code>pnpm store prune</code>, <code>git worktree remove</code>, and for review items you approve, <code>npm cache clean</code>, <code>pip cache purge</code>, <code>docker image prune</code>, <code>docker builder prune</code>, and <code>docker desktop stop</code>, <code>diskpart</code>, <code>docker desktop start</code> and <code>docker start</code> to compact Docker's data disk.</p>
           </div>
         </div>
@@ -149,23 +150,23 @@
       </div>
     </section>
 
-    <section class="section" id="planned" aria-labelledby="planned-title">
+    <section class="section" id="ai" aria-labelledby="ai-title">
       <div class="wrap section-grid">
         <div>
-          <span class="label">Planned, not implemented</span>
-          <h2 id="planned-title">Optional AI explanations.</h2>
+          <span class="label">Optional, desktop app</span>
+          <h2 id="ai-title">Second opinion from Claude.</h2>
         </div>
         <div>
           <div class="prose">
-            <p>The idea is to help with review items by asking a model to explain what an item is. This feature does not exist yet. If it ships, these are the rules it will follow.</p>
+            <p>The desktop app can ask Claude whether each review item looks unused. It does nothing until you turn it on in Settings and save an Anthropic API key, and then only when you press "Ask Claude" on the Candidates screen.</p>
           </div>
           <dl class="rows block">
-            <div><dt>Off by default</dt><dd>It will be opt-in and will use an API key that you provide. Requests would go from your machine to the Claude API, under your own account and its terms.</dd></div>
-            <div><dt>Metadata only</dt><dd>Paths, sizes, dates and git state, for example "clean, 0 unpushed commits".</dd></div>
-            <div><dt>Never file contents</dt><dd>No source file, document or transcript would be sent.</dd></div>
-            <div><dt>Stricter only</dt><dd>Its answer could move a verdict from review to keep, never towards safe.</dd></div>
+            <div><dt>Where it goes</dt><dd>One request from your machine to the Claude API (Claude Haiku), under your own Anthropic account, its terms and its billing.</dd></div>
+            <div><dt>What it sends</dt><dd>For each review item of the last scan, up to 40: its label, kind, size in bytes and the one-sentence reason sweep gave, plus the interface language. A label can hold a folder, repository or WSL distribution name; a reason can hold a branch name or a few ignored file names.</dd></div>
+            <div><dt>Never sent</dt><dd>Paths, file contents, the planned action, safe or keep items, the journal or process lists.</dd></div>
+            <div><dt>The key</dt><dd>Kept in Windows Credential Manager, never in the settings file, the journal or the scan.</dd></div>
+            <div><dt>Advice only</dt><dd>The answer is shown next to each item and kept in memory until the next scan. It never changes a verdict, never selects an item and never reaches the background loop, the CLI or the MCP server.</dd></div>
           </dl>
-          <p class="note block">This page will be updated with the exact fields before the feature is released.</p>
         </div>
       </div>
     </section>
@@ -183,7 +184,7 @@
             <li><span><strong>Unregister the MCP server and the session hook</strong> in your agent's settings, if you registered them.</span></li>
             <li><span><strong>Restore what you still want</strong> from the quarantine with <code>sweep undo &lt;run-id&gt;</code>. <code>sweep history</code> lists the run ids.</span></li>
             <li><span><strong>Delete the state directory</strong>, <code>%LOCALAPPDATA%\sweep</code>. This permanently deletes the quarantine with it.</span></li>
-            <li><span><strong>If you used the desktop app</strong>, also delete the <code>dev.sweep.app</code> folder under <code>%LOCALAPPDATA%</code>.</span></li>
+            <li><span><strong>If you used the desktop app</strong>, also delete the <code>dev.sweep.app</code> folder under <code>%LOCALAPPDATA%</code>, and if you saved an API key, remove it in Settings first or delete the <code>sweep</code> entry in Windows Credential Manager.</span></li>
           </ol>
           <p class="note block">Removing the binaries then leaves nothing of sweep behind.</p>
         </div>

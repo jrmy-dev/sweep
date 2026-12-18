@@ -51,7 +51,7 @@ These are requirements, not preferences.
 6. **Say how big, honestly.** Set `exact` to false when the size is an upper bound, and measure what was actually freed.
 7. **Reasons are user-facing.** One plain sentence, in English, explaining why the item got its verdict.
 8. **A label is an identifier.** `--approve` and `auto_clean_rules` match labels exactly, so renaming one changes what users have opted into. Automatic cleaning only ever takes `safe` candidates.
-9. **Agents stay read-only.** An MCP tool must not write to disk, start a scan, or return full command lines or working directories.
+9. **Agents stay read-only.** An MCP tool must not write to disk, start a scan, or return full command lines or working directories. The opt-in `SessionEnd` hook is the one hook that acts: it takes only the folder Claude Code reports, removes only the linked worktree around it, and goes through the same gates and journal as `clean --apply`.
 
 ## Tests
 

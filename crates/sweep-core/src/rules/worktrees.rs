@@ -8,7 +8,7 @@ use rayon::prelude::*;
 use crate::candidate::{Action, Candidate, Kind, Verdict};
 use crate::sessions::Liveness;
 use crate::rules::builds::artifact_names;
-use crate::rules::git::{git, normalize, repositories};
+use crate::rules::git::{git, is_inside, normalize, repositories};
 use crate::size::{dir_size, is_older, is_tree_older};
 use crate::ScanConfig;
 
@@ -55,6 +55,18 @@ pub fn recheck(repo: &Path, worktree: &Path, config: &ScanConfig) -> (Verdict, S
         (_, reason, Some(_)) => (Verdict::Keep, reason),
         (verdict, reason, None) => (verdict, reason),
     }
+}
+
+/// The linked worktree holding `dir`, assessed as a scan would, when it belongs to a repository
+/// under the configured roots. `None` for a main worktree or any folder outside a worktree.
+pub fn containing(config: &ScanConfig, dir: &Path) -> Option<Candidate> {
+    // Before any git child starts, which would otherwise count as a process working in the repository.
+    let liveness = Liveness::capture(&config.home);
+    let target = normalize(dir);
+    repositories(config).into_iter().find_map(|repo| {
+        let wt = linked_worktrees(&repo).into_iter().find(|wt| is_inside(&target, &normalize(&wt.path)))?;
+        Some(assess(&repo, wt, &liveness, config.worktree_min_age))
+    })
 }
 
 struct Worktree {
@@ -122,7 +134,11 @@ fn verdict(repo: &Path, wt: &Worktree, liveness: &Liveness, min_age: Duration) -
     let (ignored, dirty): (Vec<&str>, Vec<&str>) =
         status.iter().flat_map(|s| s.lines()).filter(|l| !l.is_empty()).partition(|l| l.starts_with("!! "));
     // Ignored files exist nowhere else: a `.env` or a local database is lost for good.
-    let precious: Vec<&str> = ignored.iter().map(|l| l[3..].trim_matches('"')).filter(|p| !is_regenerable(&wt.path, p)).collect();
+    let precious: Vec<&str> = ignored
+        .iter()
+        .map(|l| l[3..].trim_matches('"'))
+        .filter(|p| !is_regenerable(&wt.path, p) && !has_identical_copy(&wt.path, repo, p))
+        .collect();
     let (verdict, reason) = gates(repo, wt, liveness, min_age, status.is_some(), &dirty, &precious);
     let by_hand = if status.is_none() {
         Some("Git status could not be read, so the ignored files a removal would delete are unknown".to_owned())
@@ -189,7 +205,7 @@ fn gates(
         return (Verdict::Review, reason.into());
     }
     // A worktree outside an agent-managed directory was most likely created by the user on purpose.
-    if !is_agent_managed(&wt.path) {
+    if !is_agent_managed(&wt.path, repo) {
         return (Verdict::Review, "Clean and preserved, but not in an agent-managed folder".into());
     }
     if !is_idle(&wt.path, &git_dir, min_age) {
@@ -205,12 +221,50 @@ fn gates(
 /// Deeper in the tree, `data/build/` or `docs/dist/` are too often real content that merely
 /// shares a build directory's name: there a directory only counts when the folder holding it
 /// has the project file whose build or install recreates it, as in a monorepo package.
+/// `__pycache__` is the exception: Python owns that name wherever it appears.
 fn is_regenerable(worktree: &Path, ignored_path: &str) -> bool {
     let path = ignored_path.trim_end_matches('/');
     path.split('/').next().is_some_and(|first| REGENERABLE_DIRS.contains(&first))
+        || path.split('/').any(|part| part == "__pycache__")
         || path.rsplit_once('/').is_some_and(|(project, name)| {
             REGENERABLE_DIRS.contains(&name) && artifact_names(&worktree.join(project)).contains(&name)
         })
+}
+
+/// Most bytes compared per ignored path: a larger copy is left to the user rather than read whole.
+const COPY_COMPARE_LIMIT: u64 = 64 * 1024 * 1024;
+
+/// An ignored file or folder whose every file the main worktree holds byte for byte, such as a
+/// `CLAUDE.md` or an `.idea/` copied in when the worktree was made: removing this one loses
+/// nothing. Anything missing, different, unreadable, a link, or too large to compare counts as
+/// having no copy.
+fn has_identical_copy(worktree: &Path, main: &Path, ignored_path: &str) -> bool {
+    let relative = ignored_path.trim_end_matches('/');
+    if relative.is_empty() || relative.split('/').any(|part| part == ".." || part == ".") {
+        return false;
+    }
+    let mut budget = COPY_COMPARE_LIMIT;
+    same_tree(&worktree.join(relative), &main.join(relative), &mut budget)
+}
+
+fn same_tree(ours: &Path, theirs: &Path, budget: &mut u64) -> bool {
+    let (Ok(a), Ok(b)) = (fs::symlink_metadata(ours), fs::symlink_metadata(theirs)) else {
+        return false;
+    };
+    if a.is_file() && b.is_file() {
+        if a.len() != b.len() || a.len() > *budget {
+            return false;
+        }
+        *budget -= a.len();
+        return matches!((fs::read(ours), fs::read(theirs)), (Ok(x), Ok(y)) if x == y);
+    }
+    if !(a.is_dir() && b.is_dir()) {
+        return false;
+    }
+    // Extra entries on the main side cost nothing, and there are always some when the worktree
+    // itself sits in that folder, as in `.claude/worktrees/`.
+    let Ok(entries) = fs::read_dir(ours) else { return false };
+    entries.into_iter().all(|e| e.is_ok_and(|e| same_tree(&e.path(), &theirs.join(e.file_name()), budget)))
 }
 
 /// Checkouts, commits and staging touch the git dir without touching the worktree, so both are
@@ -230,11 +284,23 @@ fn is_idle(worktree: &Path, git_dir: &Path, min_age: Duration) -> bool {
     }) && fs::metadata(worktree).is_ok_and(|meta| is_tree_older(worktree, &meta, now, min_age))
 }
 
-fn is_agent_managed(path: &Path) -> bool {
+fn is_agent_managed(path: &Path, repo: &Path) -> bool {
     let normalized = path.to_string_lossy().replace('\\', "/").to_lowercase();
     ["/.claude/worktrees/", "/.claude-worktrees/", "/opencode/worktree/", "/.codex/worktrees/", "/.cursor/worktrees/"]
         .iter()
         .any(|marker| normalized.contains(marker))
+        || is_sibling_worktrees_folder(path, repo)
+}
+
+/// `<repo>.worktrees/<name>` next to the repository, where agent sessions in VS Code put their
+/// worktrees. Only that exact folder counts: a `.worktrees` anywhere else is someone's own layout.
+fn is_sibling_worktrees_folder(path: &Path, repo: &Path) -> bool {
+    let (Some(holder), Some(repo_parent), Some(repo_name)) = (path.parent(), repo.parent(), repo.file_name()) else {
+        return false;
+    };
+    let mut expected = repo_name.to_os_string();
+    expected.push(".worktrees");
+    normalize(holder) == normalize(&repo_parent.join(expected))
 }
 
 /// Commits on HEAD that exist on no remote and on no local branch other than the current one.
@@ -458,6 +524,61 @@ mod tests {
         assert!(!is_regenerable(&wt, ".env"));
         assert!(!is_regenerable(&wt, "packages/app/.env"));
         assert!(!is_regenerable(&wt, "targets/data.db"));
+        assert!(is_regenerable(&wt, "src/pkg/__pycache__/"));
+        assert!(is_regenerable(&wt, "src/pkg/__pycache__/mod.cpython-312.pyc"));
+        assert!(!is_regenerable(&wt, "src/pkg/__pycache__data/x"));
+    }
+
+    #[test]
+    fn ignored_files_identical_to_the_main_worktree_are_not_precious() {
+        let fx = Fixture::new("copies");
+        let wt = fx.agent_worktree();
+        for dir in [fx.repo(), wt.path.clone()] {
+            fs::write(dir.join(".env"), "SECRET=1").unwrap();
+            fs::create_dir_all(dir.join(".claude/rules")).unwrap();
+            fs::write(dir.join(".claude/rules/a.md"), "rule").unwrap();
+        }
+        let (verdict, reason, by_hand) = verdict(&fx.repo(), &wt, &nobody(), OLD);
+        assert_eq!((verdict, by_hand), (Verdict::Safe, None), "{reason}");
+
+        // A folder with one more file in the worktree has something the main one lacks.
+        fs::write(wt.path.join(".claude/rules/b.md"), "new").unwrap();
+        let (verdict, reason, _) = super::verdict(&fx.repo(), &wt, &nobody(), OLD);
+        assert_eq!(verdict, Verdict::Review);
+        assert!(reason.contains(".claude/"), "{reason}");
+        fs::remove_file(wt.path.join(".claude/rules/b.md")).unwrap();
+
+        // Same size, other bytes.
+        fs::write(wt.path.join(".env"), "SECRET=2").unwrap();
+        let (verdict, reason, _) = super::verdict(&fx.repo(), &wt, &nobody(), OLD);
+        assert_eq!(verdict, Verdict::Review);
+        assert!(reason.contains(".env"), "{reason}");
+
+        // No copy to compare against.
+        fs::write(wt.path.join(".env"), "SECRET=1").unwrap();
+        fs::remove_file(fx.repo().join(".env")).unwrap();
+        assert_eq!(super::verdict(&fx.repo(), &wt, &nobody(), OLD).0, Verdict::Review);
+    }
+
+    #[test]
+    fn identical_copy_refuses_paths_leaving_the_worktree() {
+        let fx = Fixture::new("escape");
+        assert!(!has_identical_copy(&fx.repo(), &fx.repo(), "../repo/.gitignore"));
+        assert!(!has_identical_copy(&fx.repo(), &fx.repo(), ""));
+        assert!(has_identical_copy(&fx.repo(), &fx.repo(), ".gitignore"));
+    }
+
+    #[test]
+    fn worktrees_folder_next_to_the_repository_is_agent_managed() {
+        let fx = Fixture::new("siblings");
+        let wt = fx.worktree("../repo.worktrees/feature");
+        let (verdict, reason, _) = verdict(&fx.repo(), &wt, &nobody(), OLD);
+        assert_eq!(verdict, Verdict::Safe, "{reason}");
+        // Same folder name, but next to another repository or inside this one.
+        for elsewhere in ["../other.worktrees/feature-2", ".worktrees/feature-3", "../repo.worktrees/deeper/feature-4"] {
+            let wt = fx.worktree(elsewhere);
+            assert_eq!(super::verdict(&fx.repo(), &wt, &nobody(), OLD).0, Verdict::Review, "{elsewhere}");
+        }
     }
 
     #[test]
@@ -768,5 +889,28 @@ mod tests {
         assert_eq!(normalize(&found[0].path), normalize(&wt.path));
         assert_eq!(found[0].verdict, Verdict::Review);
         assert!(wt.path.join(".gitignore").exists());
+    }
+
+    #[test]
+    fn containing_finds_only_the_linked_worktree_around_a_folder() {
+        let fx = Fixture::new("containing");
+        let wt = fx.agent_worktree();
+        fs::create_dir_all(wt.path.join("src/deep")).unwrap();
+        let config = ScanConfig {
+            home: fx.root.join("home"),
+            repo_roots: vec![fx.root.clone()],
+            worktree_min_age: Duration::ZERO,
+            ..ScanConfig::from_env().unwrap()
+        };
+        for inside in [wt.path.clone(), wt.path.join("src/deep")] {
+            let found = containing(&config, &inside).expect("worktree around the folder");
+            assert_eq!(normalize(&found.path), normalize(&wt.path));
+            assert_eq!(found.verdict, Verdict::Safe, "{}", found.reason);
+        }
+        assert!(containing(&config, &fx.repo()).is_none());
+        assert!(containing(&config, &fx.root).is_none());
+        // A repository outside the configured roots is never acted on.
+        let elsewhere = ScanConfig { repo_roots: vec![fx.root.join("home")], ..config };
+        assert!(containing(&elsewhere, &wt.path).is_none());
     }
 }
