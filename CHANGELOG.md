@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.0](https://github.com/jrmy-dev/sweep/compare/v0.2.0...v0.3.0) (2026-12-18)
+
+### Features
+
+* compact Docker's data disk on approval ([aa5fad6](https://github.com/jrmy-dev/sweep/commit/aa5fad6aa8067a6d550bf7f590f4c72abc8560cb))
+
+### Bug Fixes
+
+* name a compaction in the history and note an unchanged disk ([f42ccd0](https://github.com/jrmy-dev/sweep/commit/f42ccd016e8675fb607b30b03a87a2b51f157834))
+
 ## [0.2.0](https://github.com/jrmy-dev/sweep/compare/v0.1.0...v0.2.0) (2026-12-17)
 
 ### Features
