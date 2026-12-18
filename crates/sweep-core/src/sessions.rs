@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
+use crate::candidate::Text;
 use crate::rules::git::{comparable_session_cwds, is_inside, normalize};
 
 /// Seconds between the Windows FILETIME epoch (1601) and the Unix epoch.
@@ -64,7 +65,7 @@ impl Liveness {
     /// Why `dir` (in `normalize` form) is in use, going by the signals that could be read.
     /// Only something running inside `dir` counts: a session opened in the home folder would
     /// otherwise claim every repository on the disk.
-    pub(crate) fn user_inside(&self, dir: &str) -> Option<String> {
+    pub(crate) fn user_inside(&self, dir: &str) -> Option<(String, Text)> {
         self.user(dir, None)
     }
 
@@ -72,33 +73,45 @@ impl Liveness {
     /// a session in a repository works in the worktrees below it, but one in a folder above the
     /// repository would claim every worktree on the disk. A `dir` outside `root` (a worktree
     /// kept in a tool's own folder) has no such bound, so any folder containing it still counts.
-    pub(crate) fn user_within(&self, dir: &str, root: &str) -> Option<String> {
+    pub(crate) fn user_within(&self, dir: &str, root: &str) -> Option<(String, Text)> {
         self.user(dir, Some(root))
     }
 
-    fn user(&self, dir: &str, root: Option<&str>) -> Option<String> {
+    fn user(&self, dir: &str, root: Option<&str>) -> Option<(String, Text)> {
         let from_above = |cwd: &str| {
             root.is_some_and(|root| is_inside(dir, cwd) && (is_inside(cwd, root) || !is_inside(dir, root)))
         };
         if let Some(cwds) = &self.session_cwds
             && let Some(cwd) = cwds.iter().find(|cwd| is_inside(cwd, dir) || from_above(cwd))
         {
-            return Some(format!("A live Claude Code session is running in {cwd}"));
+            return Some((
+                format!("A live Claude Code session is running in {cwd}"),
+                Text::new("reason.live_session").with("cwd", cwd),
+            ));
         }
         if let Some(cwds) = &self.process_cwds
             && cwds.iter().any(|cwd| is_inside(cwd, dir))
         {
-            return Some("A running process has its working directory inside".into());
+            return Some((
+                "A running process has its working directory inside".into(),
+                Text::new("reason.live_process"),
+            ));
         }
         None
     }
 
     /// Which signal could not be read, if any: `user_inside` finding nobody proves nothing then.
-    pub(crate) fn unreadable(&self) -> Option<&'static str> {
+    pub(crate) fn unreadable(&self) -> Option<(&'static str, Text)> {
         if self.session_cwds.is_none() {
-            Some("Could not read the Claude Code session registry")
+            Some((
+                "Could not read the Claude Code session registry",
+                Text::new("reason.no_sessions"),
+            ))
         } else if self.process_cwds.is_none() {
-            Some("Could not read process working directories")
+            Some((
+                "Could not read process working directories",
+                Text::new("reason.no_processes"),
+            ))
         } else {
             None
         }

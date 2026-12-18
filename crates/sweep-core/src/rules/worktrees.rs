@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use rayon::prelude::*;
 
-use crate::candidate::{Action, Candidate, Kind, Verdict};
+use crate::candidate::{Action, Candidate, Kind, Text, Verdict};
 use crate::sessions::Liveness;
 use crate::rules::builds::artifact_names;
 use crate::rules::git::{git, is_inside, normalize, repositories};
@@ -102,10 +102,10 @@ fn parse_worktree_list(porcelain: &str) -> Vec<Worktree> {
 }
 
 fn assess(repo: &Path, wt: Worktree, liveness: &Liveness, min_age: Duration) -> Candidate {
-    let (verdict, reason, by_hand) = verdict(repo, &wt, liveness, min_age);
-    let action = match by_hand {
-        None => Action::GitWorktreeRemove { repo: repo.to_path_buf() },
-        Some(hint) => Action::Manual { hint },
+    let Judgement { verdict, reason, by_hand } = judge(repo, &wt, liveness, min_age);
+    let (action, hint_text) = match by_hand {
+        None => (Action::GitWorktreeRemove { repo: repo.to_path_buf() }, None),
+        Some((hint, text)) => (Action::Manual { hint }, Some(text)),
     };
     Candidate {
         kind: Kind::Worktree,
@@ -117,7 +117,9 @@ fn assess(repo: &Path, wt: Worktree, liveness: &Liveness, min_age: Duration) -> 
         bytes: dir_size(&wt.path),
         exact: true,
         verdict,
-        reason,
+        reason: reason.0,
+        reason_text: Some(reason.1),
+        hint_text,
         action,
         path: wt.path,
     }
@@ -128,6 +130,20 @@ fn assess(repo: &Path, wt: Worktree, liveness: &Liveness, min_age: Duration) -> 
 /// `git worktree remove` deletes ignored files, and those have no other copy and no undo.
 /// It says what the user has to look at before removing the worktree by hand.
 fn verdict(repo: &Path, wt: &Worktree, liveness: &Liveness, min_age: Duration) -> (Verdict, String, Option<String>) {
+    let Judgement { verdict, reason, by_hand } = judge(repo, wt, liveness, min_age);
+    (verdict, reason.0, by_hand.map(|(hint, _)| hint))
+}
+
+/// A sentence in English next to its translatable form.
+type Said = (String, Text);
+
+struct Judgement {
+    verdict: Verdict,
+    reason: Said,
+    by_hand: Option<Said>,
+}
+
+fn judge(repo: &Path, wt: &Worktree, liveness: &Liveness, min_age: Duration) -> Judgement {
     // `all` lists every untracked file instead of one line per directory; `matching` keeps an
     // ignored directory such as `node_modules/` as a single line despite that.
     let status = git(&wt.path, &["status", "--porcelain", "--untracked-files=all", "--ignored=matching"]);
@@ -141,18 +157,37 @@ fn verdict(repo: &Path, wt: &Worktree, liveness: &Liveness, min_age: Duration) -
         .collect();
     let (verdict, reason) = gates(repo, wt, liveness, min_age, status.is_some(), &dirty, &precious);
     let by_hand = if status.is_none() {
-        Some("Git status could not be read, so the ignored files a removal would delete are unknown".to_owned())
+        Some((
+            "Git status could not be read, so the ignored files a removal would delete are unknown".to_owned(),
+            Text::new("hint.wt_no_status"),
+        ))
     } else if precious.is_empty() {
         None
     } else {
-        let shown = precious.iter().take(20).copied().collect::<Vec<_>>().join(", ");
-        let more = if precious.len() > 20 { format!(" and {} more", precious.len() - 20) } else { String::new() };
-        Some(format!(
-            "Removing this worktree deletes ignored files that exist nowhere else: {shown}{more}. Save what you need, then run: git worktree remove \"{}\"",
-            wt.path.display()
+        let (shown, more, text) = listed(&precious, 20, "hint.wt_precious");
+        let path = wt.path.display();
+        Some((
+            format!(
+                "Removing this worktree deletes ignored files that exist nowhere else: {shown}{more}. Save what you need, then run: git worktree remove \"{path}\""
+            ),
+            text.with("path", path),
         ))
     };
-    (verdict, reason, by_hand)
+    Judgement { verdict, reason, by_hand }
+}
+
+/// The first `limit` files joined for display, the English "and N more" tail, and the
+/// translatable form: `key` alone, or `key_more` with the count of files left out.
+fn listed(files: &[&str], limit: usize, key: &str) -> (String, String, Text) {
+    let shown = files.iter().take(limit).copied().collect::<Vec<_>>().join(", ");
+    if files.len() > limit {
+        let left = files.len() - limit;
+        let text = Text::new(&format!("{key}_more")).with("files", &shown).with("count", left);
+        (shown, format!(" and {left} more"), text)
+    } else {
+        let text = Text::new(key).with("files", &shown);
+        (shown, String::new(), text)
+    }
 }
 
 fn gates(
@@ -163,9 +198,10 @@ fn gates(
     status_read: bool,
     dirty: &[&str],
     precious: &[&str],
-) -> (Verdict, String) {
+) -> (Verdict, Said) {
+    let said = |english: &str, key: &str| (english.to_owned(), Text::new(key));
     if wt.locked {
-        return (Verdict::Keep, "Locked by git, likely in use by a session".into());
+        return (Verdict::Keep, said("Locked by git, likely in use by a session", "reason.wt_locked"));
     }
     if let Some(reason) = liveness.user_within(&normalize(&wt.path), &normalize(repo)) {
         return (Verdict::Keep, reason);
@@ -173,23 +209,38 @@ fn gates(
 
     // Any failure to read git state means we cannot prove the worktree is disposable.
     let Some(git_dir) = git(&wt.path, &["rev-parse", "--absolute-git-dir"]).map(|s| PathBuf::from(s.trim())) else {
-        return (Verdict::Review, "Could not locate the worktree git directory".into());
+        return (Verdict::Review, said("Could not locate the worktree git directory", "reason.wt_no_git_dir"));
     };
     if let Some(marker) = IN_PROGRESS_MARKERS.iter().find(|m| git_dir.join(m).exists()) {
-        return (Verdict::Keep, format!("Git operation in progress ({marker})"));
+        return (
+            Verdict::Keep,
+            (format!("Git operation in progress ({marker})"), Text::new("reason.wt_in_progress").with("marker", marker)),
+        );
     }
     if !status_read {
-        return (Verdict::Review, "Could not read git status".into());
+        return (Verdict::Review, said("Could not read git status", "reason.wt_no_status"));
     }
     if !dirty.is_empty() {
-        return (Verdict::Keep, format!("{} uncommitted or untracked file(s)", dirty.len()));
+        return (
+            Verdict::Keep,
+            (
+                format!("{} uncommitted or untracked file(s)", dirty.len()),
+                Text::new("reason.wt_dirty").with("count", dirty.len()),
+            ),
+        );
     }
     let Some(unpushed) = unpushed_commits(&wt.path) else {
-        return (Verdict::Review, "Could not compare commits with other branches".into());
+        return (Verdict::Review, said("Could not compare commits with other branches", "reason.wt_no_compare"));
     };
     let squashed_into = if unpushed > 0 {
         let Some(branch) = squash_merged_into(&wt.path) else {
-            return (Verdict::Keep, format!("{unpushed} commit(s) not on any remote or other branch"));
+            return (
+                Verdict::Keep,
+                (
+                    format!("{unpushed} commit(s) not on any remote or other branch"),
+                    Text::new("reason.wt_unpushed").with("count", unpushed),
+                ),
+            );
         };
         Some(branch)
     } else {
@@ -197,23 +248,28 @@ fn gates(
     };
 
     if !precious.is_empty() {
-        let shown = precious.iter().take(3).copied().collect::<Vec<_>>().join(", ");
-        let more = if precious.len() > 3 { format!(" and {} more", precious.len() - 3) } else { String::new() };
-        return (Verdict::Review, format!("Ignored files that cannot be regenerated: {shown}{more}"));
+        let (shown, more, text) = listed(precious, 3, "reason.wt_precious");
+        return (Verdict::Review, (format!("Ignored files that cannot be regenerated: {shown}{more}"), text));
     }
-    if let Some(reason) = liveness.unreadable() {
-        return (Verdict::Review, reason.into());
+    if let Some((reason, text)) = liveness.unreadable() {
+        return (Verdict::Review, (reason.into(), text));
     }
     // A worktree outside an agent-managed directory was most likely created by the user on purpose.
     if !is_agent_managed(&wt.path, repo) {
-        return (Verdict::Review, "Clean and preserved, but not in an agent-managed folder".into());
+        return (Verdict::Review, said("Clean and preserved, but not in an agent-managed folder", "reason.wt_not_agent"));
     }
     if !is_idle(&wt.path, &git_dir, min_age) {
-        return (Verdict::Review, "Clean and preserved, but recently active".into());
+        return (Verdict::Review, said("Clean and preserved, but recently active", "reason.wt_recent"));
     }
     let reason = match squashed_into {
-        Some(branch) => format!("Agent worktree: clean, squash-merged into {branch}, unused and idle past the minimum age"),
-        None => "Agent worktree: clean, commits preserved elsewhere, unused and idle past the minimum age".into(),
+        Some(branch) => (
+            format!("Agent worktree: clean, squash-merged into {branch}, unused and idle past the minimum age"),
+            Text::new("reason.wt_squashed").with("branch", branch),
+        ),
+        None => said(
+            "Agent worktree: clean, commits preserved elsewhere, unused and idle past the minimum age",
+            "reason.wt_safe",
+        ),
     };
     (Verdict::Safe, reason)
 }

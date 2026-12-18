@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -51,4 +52,34 @@ pub struct Candidate {
     pub verdict: Verdict,
     pub reason: String,
     pub action: Action,
+    /// `reason` and a manual action's hint in a form the app can show in its own language.
+    /// Absent from scans cached by older versions, where the English text is shown instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_text: Option<Text>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint_text: Option<Text>,
+}
+
+/// A user-facing sentence the app translates: `key` names it in the app's language files and
+/// `params` fill its placeholders. The English sentence next to it stays the reference, the
+/// one the journal, the CLI and agents read.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Text {
+    pub key: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, String>,
+}
+
+impl Text {
+    pub fn new(key: &str) -> Self {
+        Self {
+            key: key.into(),
+            params: BTreeMap::new(),
+        }
+    }
+
+    pub fn with(mut self, name: &str, value: impl ToString) -> Self {
+        self.params.insert(name.into(), value.to_string());
+        self
+    }
 }

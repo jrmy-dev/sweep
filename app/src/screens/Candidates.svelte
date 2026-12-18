@@ -1,7 +1,7 @@
 <script>
   import { api } from '../lib/api.js';
   import { sizeText } from '../lib/format.js';
-  import { locale, t } from '../lib/i18n.svelte.js';
+  import { locale, msg, t } from '../lib/i18n.svelte.js';
   import Size from '../lib/Size.svelte';
   import Verdict from '../lib/Verdict.svelte';
   import { Sparkles } from '@lucide/svelte';
@@ -161,13 +161,13 @@
           {/if}
           <span class="label" title={`${c.label}
 ${c.path}`}>{c.label}</span>
-          <span class="reason muted" title={c.reason}>{c.reason}</span>
+          <span class="reason muted" title={msg(c.reason_text, c.reason)}>{msg(c.reason_text, c.reason)}</span>
           <!-- Right-to-left overflow keeps the end of the path, which names the item; `bdi` keeps the text itself in order. -->
           <span class="path mono muted" title={c.path}><bdi>{c.path}</bdi></span>
           <span class="bytes"><Size bytes={c.bytes} exact={c.exact} /></span>
         </svelte:element>
         {#if c.action.type === 'manual'}
-          <p class="hint"><strong>{t('candidates.byHand')}</strong> · {c.action.hint}</p>
+          <p class="hint"><strong>{t('candidates.byHand')}</strong> · {msg(c.hint_text, c.action.hint)}</p>
         {/if}
         {#if opinions.has(c.label)}
           {@const o = opinions.get(c.label)}

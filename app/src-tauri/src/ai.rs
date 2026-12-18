@@ -269,6 +269,8 @@ mod tests {
             verdict,
             reason: "Last change 40 days ago".to_owned(),
             action: Action::Manual { hint: "Remove it by hand".to_owned() },
+            reason_text: None,
+            hint_text: None,
         }
     }
 

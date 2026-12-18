@@ -16,27 +16,28 @@ const compact = { type: 'compact_disk' };
 const manual = (hint) => ({ type: 'manual', hint });
 
 let candidates = [
-  c('uv cache', 'C:\\Users\\dev\\AppData\\Local\\uv\\cache', 43.2 * GB, false, 'safe', 'Prune drops unused entries; files hard-linked into environments free nothing', command),
-  c('Docker unused images', 'C:\\Users\\dev\\AppData\\Local\\Docker\\wsl\\disk', 20.1 * GB, false, 'review', 'No container uses these images; locally built ones must be rebuilt, and the space returns to Windows only once the data disk is compacted', command),
+  c('uv cache', 'C:\\Users\\dev\\AppData\\Local\\uv\\cache', 43.2 * GB, false, 'safe', 'Prune drops unused entries; files hard-linked into environments free nothing', command, { key: 'reason.uv' }),
+  c('Docker unused images', 'C:\\Users\\dev\\AppData\\Local\\Docker\\wsl\\disk', 20.1 * GB, false, 'review', 'No container uses these images; locally built ones must be rebuilt, and the space returns to Windows only once the data disk is compacted', command, { key: 'reason.docker_images' }),
   c('Docker data disk', 'C:\\Users\\dev\\AppData\\Local\\Docker\\wsl\\disk', 16.4 * GB, false, 'review', 'Virtual disk never shrinks on its own; compacting it stops Docker and its containers meanwhile, and asks for administrator rights', compact),
-  c('Android emulator images', 'C:\\Users\\dev\\.android\\avd', 22.7 * GB, true, 'review', 'Each virtual device holds several GB', manual('Delete the devices you no longer use in the Android Studio Device Manager.')),
-  c('JetBrains caches', 'C:\\Users\\dev\\AppData\\Local\\JetBrains', 12.3 * GB, false, 'review', 'Includes caches of IDE versions that may be uninstalled', manual('Remove the folders of IDE versions that are no longer installed.')),
-  c('target (ledger-cli)', 'C:\\Users\\dev\\Documents\\Github\\ledger-cli\\target', 6.4 * GB, true, 'review', 'Ignored by git, in a repository with no commit or git activity for 30 days; the next build or install recreates it', whole),
+  c('Android emulator images', 'C:\\Users\\dev\\.android\\avd', 22.7 * GB, true, 'review', 'Each virtual device holds several GB', manual('Delete the devices you no longer use in the Android Studio Device Manager.'), { key: 'reason.android_avd' }, { key: 'hint.android_avd' }),
+  c('JetBrains caches', 'C:\\Users\\dev\\AppData\\Local\\JetBrains', 12.3 * GB, false, 'review', 'Includes caches of IDE versions that may be uninstalled', manual('Remove the folders of IDE versions that are no longer installed.'), { key: 'reason.jetbrains' }, { key: 'hint.jetbrains' }),
+  c('target (ledger-cli)', 'C:\\Users\\dev\\Documents\\Github\\ledger-cli\\target', 6.4 * GB, true, 'review', 'Ignored by git, in a repository with no commit or git activity for 30 days; the next build or install recreates it', whole, { key: 'reason.build_ignored', params: { count: '30' } }),
   c('Gradle caches', 'C:\\Users\\dev\\.gradle\\caches', 5.0 * GB, true, 'review', 'Regenerable, but the next builds re-download everything', stale),
   c('npm cache', 'C:\\Users\\dev\\AppData\\Local\\npm-cache', 4.8 * GB, true, 'review', 'Full wipe; agents may be installing right now', command),
   c('pnpm store', 'C:\\Users\\dev\\AppData\\Local\\pnpm\\store', 4.7 * GB, false, 'safe', 'Prune drops unlinked packages; files hard-linked into projects free nothing', command),
-  c('Worktree infra-deploy (infra)', 'C:\\Users\\dev\\Documents\\Github\\infra-deploy', 2.8 * GB, true, 'review', 'Ignored files that cannot be regenerated: deploy/tls/', worktree),
+  c('Worktree infra-deploy (infra)', 'C:\\Users\\dev\\Documents\\Github\\infra-deploy', 2.8 * GB, true, 'review', 'Ignored files that cannot be regenerated: deploy/tls/', worktree, { key: 'reason.wt_precious', params: { files: 'deploy/tls/' } }),
   c('node_modules (web-app)', 'C:\\Users\\dev\\Documents\\Github\\web-app\\node_modules', 1.9 * GB, true, 'review', 'Ignored by git, in a repository with no commit or git activity for 30 days; the next build or install recreates it', whole),
   c('Cargo registry', 'C:\\Users\\dev\\.cargo\\registry', 1.2 * GB, true, 'review', 'Regenerable, re-downloaded on next build', stale),
   c('Worktree agent-a623e0 (api)', 'C:\\Users\\dev\\Documents\\Github\\api\\.claude\\worktrees\\agent-a623e0e766a3265eb', 909 * MB, true, 'keep', 'A live Claude Code session is running in the repository', worktree),
   c('Temp files', 'C:\\Users\\dev\\AppData\\Local\\Temp', 779 * MB, false, 'review', 'Not modified for 7 days, but installers and agent scratch folders live here', stale),
   c('.venv (notebooks/etl)', 'C:\\Users\\dev\\Documents\\Github\\notebooks\\etl\\.venv', 612 * MB, true, 'review', 'Ignored by git, in a repository with no commit or git activity for 30 days; the next build or install recreates it', whole),
-  c('Worktree agent-a89796 (api)', 'C:\\Users\\dev\\Documents\\Github\\api\\.claude\\worktrees\\agent-a897961bf7a5a72f6', 450 * MB, true, 'keep', '1 uncommitted or untracked file', worktree),
+  c('Worktree agent-a89796 (api)', 'C:\\Users\\dev\\Documents\\Github\\api\\.claude\\worktrees\\agent-a897961bf7a5a72f6', 450 * MB, true, 'keep', '1 uncommitted or untracked file', worktree, { key: 'reason.wt_dirty', params: { count: '1' } }),
   c('Worktree agent-77c1d0 (docs-site)', 'C:\\Users\\dev\\Documents\\Github\\docs-site\\.claude\\worktrees\\agent-77c1d0', 148 * MB, true, 'safe', 'Agent worktree: clean, commits preserved elsewhere, idle 9 days', worktree),
 ];
 
-function c(label, path, bytes, exact, verdict, reason, action) {
-  return { kind: action === whole ? 'build_artifacts' : 'cache', label, path, bytes: Math.round(bytes), exact, verdict, reason, action };
+// `reason_text` / `hint_text` mirror the engine's translatable form of the English sentences.
+function c(label, path, bytes, exact, verdict, reason, action, reason_text, hint_text) {
+  return { kind: action === whole ? 'build_artifacts' : 'cache', label, path, bytes: Math.round(bytes), exact, verdict, reason, reason_text, hint_text, action };
 }
 
 const history = [
@@ -63,9 +64,9 @@ let quarantine = [
 ];
 
 const leftovers = [
-  { pid: 19580, name: 'bun', memory_bytes: 266 * MB, age_secs: 4 * 3600, command: 'bun.exe worker-service.cjs --daemon', reason: 'Launcher process no longer exists' },
+  { pid: 19580, name: 'bun', memory_bytes: 266 * MB, age_secs: 4 * 3600, command: 'bun.exe worker-service.cjs --daemon', reason: 'Launcher process no longer exists', reason_text: { key: 'reason.launcher_gone' } },
   { pid: 26204, name: 'node', memory_bytes: 143 * MB, age_secs: 9 * 3600, command: 'node.exe node_modules/vite/bin/vite.js --port 5173', reason: 'Launcher process no longer exists' },
-  { pid: 31332, name: 'node', memory_bytes: 88 * MB, age_secs: 26 * 3600, command: 'node.exe mcp-server/dist/index.js', reason: 'Launcher exited and its pid was reused' },
+  { pid: 31332, name: 'node', memory_bytes: 88 * MB, age_secs: 26 * 3600, command: 'node.exe mcp-server/dist/index.js', reason: 'Launcher exited and its pid was reused', reason_text: { key: 'reason.pid_reused' } },
 ];
 
 let config = {

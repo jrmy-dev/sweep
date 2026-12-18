@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use rayon::prelude::*;
 
-use crate::candidate::{Action, Candidate, Kind, Verdict};
+use crate::candidate::{Action, Candidate, Kind, Text, Verdict};
 use crate::sessions::Liveness;
 use crate::rules::git::{git, git_command, normalize, repositories};
 use crate::size::{dir_size, is_older, is_reparse_point, is_tree_older};
@@ -73,10 +73,10 @@ pub fn recheck(artifact: &Path, config: &ScanConfig) -> (Verdict, String) {
 /// not be read blocks as well: it cannot prove the repository unused. A session in a folder
 /// above the repository does not block: the other gates see it as soon as it builds here.
 fn in_use(repo: &Path, liveness: &Liveness) -> Option<(Verdict, String)> {
-    if let Some(reason) = liveness.user_inside(&normalize(repo)) {
+    if let Some((reason, _)) = liveness.user_inside(&normalize(repo)) {
         return Some((Verdict::Keep, format!("Repository in use: {reason}")));
     }
-    liveness.unreadable().map(|reason| (Verdict::Review, reason.into()))
+    liveness.unreadable().map(|(reason, _)| (Verdict::Review, reason.into()))
 }
 
 fn scan_repo(repo: &Path, min_age: Duration, liveness: &Liveness) -> Vec<Candidate> {
@@ -101,6 +101,8 @@ fn scan_repo(repo: &Path, min_age: Duration, liveness: &Liveness) -> Vec<Candida
                 reason: format!(
                     "Ignored by git, in a repository with no commit or git activity for {days} days; the next build or install recreates it"
                 ),
+                reason_text: Some(Text::new("reason.build_ignored").with("count", days)),
+                hint_text: None,
                 action: Action::QuarantinePath,
                 path: dir,
             }

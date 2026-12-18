@@ -307,6 +307,8 @@ mod tests {
             verdict,
             reason: String::new(),
             action: Action::QuarantineStaleChildren { min_age_secs: 0 },
+            reason_text: None,
+            hint_text: None,
         }
     }
 

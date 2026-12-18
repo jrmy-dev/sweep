@@ -236,6 +236,7 @@ mod tests {
         let error = run(&bin.join("slow.cmd"), &[], &cwd, Duration::from_millis(300)).unwrap_err();
         assert!(error.contains("timed out"), "{error}");
         assert!(started.elapsed() < Duration::from_secs(10));
-        fs::remove_dir_all(&root).unwrap();
+        // The timed-out script's `ping` can outlive it and keep `cwd` open for a while.
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -1,7 +1,7 @@
 <script>
   import { api } from '../lib/api.js';
   import { sizeText } from '../lib/format.js';
-  import { t } from '../lib/i18n.svelte.js';
+  import { msg, t } from '../lib/i18n.svelte.js';
   import Size from '../lib/Size.svelte';
 
   // `undefined` while the request is pending, `null` once it failed (the banner says why).
@@ -23,7 +23,7 @@
     <div class="row">
       <span><strong>{p.name}</strong> <span class="mono muted">{p.pid}</span></span>
       <span class="mono muted clip" title={p.command}>{p.command}</span>
-      <span class="muted clip" title={p.reason}>{p.reason}</span>
+      <span class="muted clip" title={msg(p.reason_text, p.reason)}>{msg(p.reason_text, p.reason)}</span>
       <span class="right muted">{age(p.age_secs)}</span>
       <span class="right"><Size bytes={p.memory_bytes} /></span>
     </div>

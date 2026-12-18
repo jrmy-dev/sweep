@@ -94,7 +94,7 @@ mod tests {
     use crate::journal::Trigger;
 
     fn candidate(label: &str, kind: Kind, path: &str, bytes: u64, action: Action) -> Candidate {
-        Candidate { kind, label: label.into(), path: path.into(), bytes, exact: true, verdict: Verdict::Review, reason: String::new(), action }
+        Candidate { kind, label: label.into(), path: path.into(), bytes, exact: true, verdict: Verdict::Review, reason: String::new(), action, reason_text: None, hint_text: None }
     }
 
     #[test]

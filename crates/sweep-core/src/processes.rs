@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
+use crate::candidate::Text;
+
 /// Runtimes that agents spawn for dev servers, MCP servers, language servers and builds.
 /// Anything else is out of scope: we only ever report processes we can explain.
 const AGENT_RUNTIMES: [&str; 14] = [
@@ -30,6 +32,9 @@ pub struct Leftover {
     pub short_command: String,
     pub cwd: Option<PathBuf>,
     pub reason: String,
+    /// `reason` in a form the app can show in its own language.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_text: Option<Text>,
 }
 
 /// Processes of a known agent runtime whose launcher is gone, largest memory first.
@@ -61,11 +66,13 @@ pub fn leftovers() -> Option<Vec<Leftover>> {
             if started == 0 || age_secs < MIN_AGE_SECS {
                 return None;
             }
-            let reason = match p.parent().and_then(|ppid| system.process(ppid)) {
-                None => "Launcher process no longer exists",
+            let (reason, key) = match p.parent().and_then(|ppid| system.process(ppid)) {
+                None => ("Launcher process no longer exists", "reason.launcher_gone"),
                 // Windows keeps a dead parent's pid on the child, and pids are recycled:
                 // a "parent" younger than its child is an unrelated process.
-                Some(parent) if parent.start_time() > started => "Launcher exited and its pid was reused",
+                Some(parent) if parent.start_time() > started => {
+                    ("Launcher exited and its pid was reused", "reason.pid_reused")
+                }
                 Some(_) => return None,
             };
             let command = p.cmd().iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>().join(" ");
@@ -78,6 +85,7 @@ pub fn leftovers() -> Option<Vec<Leftover>> {
                 short_command: short_command(stem, p.cmd()),
                 cwd: p.cwd().map(|c| c.to_path_buf()),
                 reason: reason.into(),
+                reason_text: Some(Text::new(key)),
             })
         })
         .collect();

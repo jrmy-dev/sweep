@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime};
 
 use rayon::prelude::*;
 
-use crate::candidate::{Action, Candidate, Kind, Verdict};
+use crate::candidate::{Action, Candidate, Kind, Text, Verdict};
 use crate::size::{dir_size, is_tree_older, stale_children_size, stale_files_size};
 use crate::ScanConfig;
 
@@ -22,6 +22,8 @@ enum Measure {
 struct Rule {
     kind: Kind,
     label: String,
+    /// Names the reason and the hint in the app's language files.
+    key: &'static str,
     path: PathBuf,
     measure: Measure,
     exact: bool,
@@ -38,12 +40,22 @@ fn manual(hint: &str) -> Action {
     Action::Manual { hint: hint.into() }
 }
 
-fn rule(kind: Kind, label: &str, path: PathBuf, exact: bool, verdict: Verdict, reason: &'static str, action: Action) -> Rule {
-    Rule { kind, label: label.into(), path, measure: Measure::Whole, exact, verdict, reason, action }
+#[allow(clippy::too_many_arguments)]
+fn rule(
+    kind: Kind,
+    label: &str,
+    key: &'static str,
+    path: PathBuf,
+    exact: bool,
+    verdict: Verdict,
+    reason: &'static str,
+    action: Action,
+) -> Rule {
+    Rule { kind, label: label.into(), key, path, measure: Measure::Whole, exact, verdict, reason, action }
 }
 
-fn review(kind: Kind, label: &str, path: PathBuf, reason: &'static str, hint: &str) -> Rule {
-    rule(kind, label, path, true, Verdict::Review, reason, manual(hint))
+fn review(kind: Kind, label: &str, key: &'static str, path: PathBuf, reason: &'static str, hint: &str) -> Rule {
+    rule(kind, label, key, path, true, Verdict::Review, reason, manual(hint))
 }
 
 fn env_dir(name: &str) -> Option<PathBuf> {
@@ -61,6 +73,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
         rule(
             Kind::ToolCache,
             "uv cache",
+            "uv",
             env("UV_CACHE_DIR").unwrap_or_else(|| local.join("uv/cache")),
             false,
             Verdict::Safe,
@@ -70,6 +83,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
         rule(
             Kind::ToolCache,
             "npm cache",
+            "npm",
             npm_cache,
             true,
             Verdict::Review,
@@ -79,6 +93,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
         rule(
             Kind::ToolCache,
             "pnpm store",
+            "pnpm",
             local.join("pnpm/store"),
             false,
             Verdict::Safe,
@@ -88,6 +103,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
         rule(
             Kind::ToolCache,
             "pip cache",
+            "pip",
             env("PIP_CACHE_DIR").unwrap_or_else(|| local.join("pip/cache")),
             true,
             Verdict::Review,
@@ -97,6 +113,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
         review(
             Kind::ToolCache,
             "Gradle caches",
+            "gradle",
             gradle_home.join("caches"),
             "Regenerable, but the next builds re-download everything",
             "Stop Gradle daemons (`gradle --stop`), then delete the `caches` folder of the Gradle user home",
@@ -104,6 +121,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
         review(
             Kind::ToolCache,
             "Cargo registry",
+            "cargo",
             cargo_home.join("registry"),
             "Regenerable, re-downloaded on next build",
             "Delete `registry/cache` and `registry/src` in the Cargo home",
@@ -111,6 +129,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
         rule(
             Kind::ToolCache,
             "JetBrains caches",
+            "jetbrains",
             local.join("JetBrains"),
             false,
             Verdict::Review,
@@ -120,6 +139,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
         review(
             Kind::ToolCache,
             "Playwright browsers",
+            "playwright",
             local.join("ms-playwright"),
             "Browser builds, re-downloaded by `npx playwright install`",
             "Run `npx playwright uninstall --all`",
@@ -127,6 +147,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
         review(
             Kind::ToolCache,
             "Puppeteer browsers",
+            "puppeteer",
             home.join(".cache/puppeteer"),
             "Browser builds, re-downloaded on the next Puppeteer install",
             "Delete the folder, then run `npx puppeteer browsers install` in projects that still need it",
@@ -134,6 +155,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
         review(
             Kind::ToolCache,
             "Hugging Face models",
+            "huggingface",
             home.join(".cache/huggingface/hub"),
             "Downloaded models and datasets; large ones take long to fetch again",
             "Run `huggingface-cli delete-cache` and select the revisions to drop",
@@ -141,6 +163,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
         review(
             Kind::ToolCache,
             "Ollama models",
+            "ollama",
             home.join(".ollama/models"),
             "Local models; each one must be pulled again after removal",
             "Run `ollama list`, then `ollama rm <model>` for the ones no longer used",
@@ -148,6 +171,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
         review(
             Kind::ToolCache,
             "Bun install cache",
+            "bun",
             home.join(".bun/install/cache"),
             "Download cache, refilled on next install",
             "Run `bun pm cache rm`",
@@ -155,6 +179,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
         review(
             Kind::ToolCache,
             "NuGet packages",
+            "nuget",
             home.join(".nuget/packages"),
             "Restored on the next build of every .NET project",
             "Run `dotnet nuget locals global-packages --clear`",
@@ -162,6 +187,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
         review(
             Kind::ToolCache,
             "Go build cache",
+            "go",
             local.join("go-build"),
             "Regenerable, the next Go builds start cold",
             "Run `go clean -cache`",
@@ -169,6 +195,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
         review(
             Kind::Temp,
             "Crash dumps",
+            "crash_dumps",
             local.join("CrashDumps"),
             "Memory dumps of crashed programs, only useful for debugging those crashes",
             "Delete the `.dmp` files once no crash is being investigated",
@@ -176,6 +203,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
         review(
             Kind::ToolCache,
             "Android emulator images",
+            "android_avd",
             home.join(".android/avd"),
             "Each virtual device holds several GB",
             "Delete unused devices in Android Studio Device Manager",
@@ -183,6 +211,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
         review(
             Kind::ToolCache,
             "Android system images",
+            "android_images",
             local.join("Android/Sdk/system-images"),
             "Emulator OS images, downloadable again from the SDK Manager",
             "Remove unused images in Android Studio SDK Manager, or `sdkmanager --uninstall \"system-images;...\"`",
@@ -190,6 +219,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
         rule(
             Kind::AgentData,
             "claude-mem database",
+            "claude_mem",
             home.join(".claude-mem"),
             false,
             Verdict::Review,
@@ -199,6 +229,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
         Rule {
             kind: Kind::AgentData,
             label: "Claude Code session history".into(),
+            key: "claude_history",
             path: home.join(".claude/projects"),
             measure: Measure::StaleTranscripts(c.transcript_min_age),
             exact: true,
@@ -212,6 +243,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
         Rule {
             kind: Kind::AgentData,
             label: "Codex session history".into(),
+            key: "codex_history",
             path: home.join(".codex/sessions"),
             measure: Measure::StaleFiles(c.transcript_min_age),
             exact: true,
@@ -222,6 +254,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
         Rule {
             kind: Kind::Temp,
             label: "Temp files".into(),
+            key: "temp",
             path: local.join("Temp"),
             measure: Measure::StaleChildren(c.temp_min_age),
             exact: false,
@@ -235,6 +268,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
         review(
             Kind::AgentData,
             &format!("Claude Code {name}"),
+            "claude_data",
             home.join(".claude").join(name),
             "Regenerable Claude Code data, not needed to resume sessions",
             "Delete the folder contents while no Claude Code session is running",
@@ -243,6 +277,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
     rules.extend([("VS Code", "Code"), ("Cursor", "Cursor")].map(|(editor, dir)| Rule {
         kind: Kind::ToolCache,
         label: format!("{editor} workspace storage"),
+        key: "workspace_storage",
         path: roaming.join(dir).join("User/workspaceStorage"),
         measure: Measure::StaleChildren(WORKSPACE_STORAGE_MIN_AGE),
         exact: true,
@@ -253,6 +288,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
     rules.extend(wsl_disks(local).map(|(distro, path)| Rule {
         kind: Kind::VirtualDisk,
         label: format!("WSL disk ({distro})"),
+        key: "wsl",
         path,
         measure: Measure::File,
         exact: false,
@@ -318,6 +354,8 @@ pub fn scan(config: &ScanConfig) -> Vec<Candidate> {
                 exact: r.exact,
                 verdict: r.verdict,
                 reason: r.reason.into(),
+                reason_text: Some(Text::new(&format!("reason.{}", r.key))),
+                hint_text: matches!(r.action, Action::Manual { .. }).then(|| Text::new(&format!("hint.{}", r.key))),
                 action: r.action,
             }
         })

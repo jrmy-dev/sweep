@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
-use crate::candidate::{Action, Candidate, Kind, Verdict};
+use crate::candidate::{Action, Candidate, Kind, Text, Verdict};
 use crate::size::dir_size;
 use crate::ScanConfig;
 
@@ -45,7 +45,7 @@ pub fn scan(config: &ScanConfig) -> Vec<Candidate> {
 /// `reclaimable` is `None` when Docker could not be asked: only the disk itself is reported then.
 fn candidates(disk: &Path, reclaimable: Option<Reclaimable>) -> Vec<Candidate> {
     let Reclaimable { images, build_cache } = reclaimable.unwrap_or_default();
-    let prune = |label: &str, bytes: u64, reason: &str, args: &[&str]| Candidate {
+    let prune = |label: &str, key: &str, bytes: u64, reason: &str, args: &[&str]| Candidate {
         kind: Kind::VirtualDisk,
         label: label.into(),
         // The disk rather than a made-up path: its size is what a prune is measured against,
@@ -55,6 +55,8 @@ fn candidates(disk: &Path, reclaimable: Option<Reclaimable>) -> Vec<Candidate> {
         exact: false,
         verdict: Verdict::Review,
         reason: reason.into(),
+        reason_text: Some(Text::new(key)),
+        hint_text: None,
         action: Action::RunCommand { program: "docker".into(), args: ENGINE.iter().chain(args).map(|arg| (*arg).into()).collect() },
     };
     vec![
@@ -62,12 +64,14 @@ fn candidates(disk: &Path, reclaimable: Option<Reclaimable>) -> Vec<Candidate> {
         // Neither command below touches a container or a volume.
         prune(
             "Docker unused images",
+            "reason.docker_images",
             images,
             "No container uses these images; locally built ones must be rebuilt, and the space returns to Windows only once the data disk is compacted",
             &["image", "prune", "--all", "--force"],
         ),
         prune(
             "Docker build cache",
+            "reason.docker_build_cache",
             build_cache,
             "Build cache no build is using; the next builds start slower, and the space returns to Windows only once the data disk is compacted",
             &["builder", "prune", "--force"],
@@ -81,6 +85,8 @@ fn candidates(disk: &Path, reclaimable: Option<Reclaimable>) -> Vec<Candidate> {
             exact: false,
             verdict: Verdict::Review,
             reason: "Virtual disk never shrinks on its own; compacting it stops Docker and its containers meanwhile, and asks for administrator rights".into(),
+            reason_text: Some(Text::new("reason.docker_disk")),
+            hint_text: None,
             action: Action::CompactDisk,
         },
     ]

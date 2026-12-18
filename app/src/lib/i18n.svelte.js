@@ -53,6 +53,16 @@ export function t(key, params) {
   return params ? text.replace(/\{(\w+)\}/g, (match, name) => params[name] ?? match) : text;
 }
 
+// A sentence the backend sends as `{ key, params }` next to its English form, which stays the
+// fallback for scans cached by older versions and for keys this build does not know.
+export function msg(text, english) {
+  if (!text?.key) return english;
+  const params = { ...text.params };
+  if (params.count !== undefined) params.count = Number(params.count);
+  const shown = t(text.key, params);
+  return shown === text.key ? english : shown;
+}
+
 // For values the backend sends (status, trigger, action): unknown ones are shown as received.
 export function tr(prefix, value) {
   const key = `${prefix}.${value}`;

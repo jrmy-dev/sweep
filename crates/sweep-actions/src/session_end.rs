@@ -195,6 +195,8 @@ mod tests {
                 verdict: Verdict::Keep,
                 reason: "A live Claude Code session is running in it".into(),
                 action: Action::GitWorktreeRemove { repo: repo.clone() },
+                reason_text: None,
+                hint_text: None,
             })
         };
         let entries = reap_with(&state, &config, busy, Duration::from_millis(50), Duration::from_millis(10)).unwrap();

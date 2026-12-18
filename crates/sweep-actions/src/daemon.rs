@@ -124,6 +124,8 @@ mod tests {
             verdict,
             reason: String::new(),
             action: Action::QuarantineStaleChildren { min_age_secs: 0 },
+            reason_text: None,
+            hint_text: None,
         };
         let found = [candidate("Temp files", Verdict::Safe), candidate("npm cache", Verdict::Safe), candidate("History", Verdict::Review)];
         let labels = |config: &Config| auto_plan(&found, config).iter().map(|c| c.label.clone()).collect::<Vec<_>>();
@@ -147,6 +149,8 @@ mod tests {
             verdict,
             reason: String::new(),
             action: Action::GitWorktreeRemove { repo: "unused".into() },
+            reason_text: None,
+            hint_text: None,
         };
         let found = [
             candidate(Kind::Worktree, "Worktree a (repo)", Verdict::Safe),

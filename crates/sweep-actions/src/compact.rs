@@ -301,6 +301,8 @@ mod tests {
                 verdict: Verdict::Review,
                 reason: String::new(),
                 action: Action::CompactDisk,
+                reason_text: None,
+                hint_text: None,
             };
             Self { state: State { root: root.join("state") }, root, config, candidate }
         }
