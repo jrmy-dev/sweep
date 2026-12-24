@@ -1,8 +1,10 @@
 # sweep
 
-sweep is a Windows 11 tool that reclaims disk space and reports leftover processes on machines running many AI coding agents (Claude Code, Codex, Cursor) and developer tools. It only calls an item safe after checking that nothing would be lost, never deletes your files directly, and writes every action to a local journal.
+sweep is a tool for Windows 11, macOS and Linux that reclaims disk space and reports leftover processes on machines running many AI coding agents (Claude Code, Codex, Cursor) and developer tools. It only calls an item safe after checking that nothing would be lost, never deletes your files directly, and writes every action to a local journal.
 
-It comes as a command-line program (`sweep.exe`) and a desktop app that sits in the tray. Releases, when available, are on the [GitHub releases page](https://github.com/jrmy-dev/sweep/releases): a zip with the CLI and an installer for the desktop app. The binaries are not code-signed yet, so Windows SmartScreen will warn on first run. You can also [build from source](#build-from-source).
+It comes as a command-line program (`sweep`, `sweep.exe` on Windows) and a desktop app that sits in the tray, or the menu bar on macOS. Releases, when available, are on the [GitHub releases page](https://github.com/jrmy-dev/sweep/releases): see [Install](#install). You can also [build from source](#build-from-source).
+
+A scan on Windows:
 
 ```text
 PS C:\Users\dev> sweep scan
@@ -23,6 +25,24 @@ safe 44.6 GB · review 61.8 GB · keep 3.1 GB · scanned 2026-12-08 16:02Z in 38
 ```
 
 `≤` marks an upper bound: a prune only drops entries nothing references, so the amount actually freed is measured afterwards and is often lower. For uv and pnpm it can be far lower: both hard-link cache files into your environments and projects, and a file that is still linked elsewhere frees no space when its cache entry goes.
+
+## Install
+
+| | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| Supported | Windows 11, x86_64 | macOS 11 or later, one universal build for Apple silicon and Intel | x86_64 with glibc 2.35 or later (Ubuntu 22.04 and newer distributions) |
+| Desktop app | NSIS installer (`.exe`) | `.dmg` | AppImage, `.deb`, `.rpm` |
+| CLI | `.zip` | `.tar.gz` | `.tar.gz` |
+
+Linux on arm64 has no release build yet; [build from source](#build-from-source) there.
+
+The installers and binaries are not code-signed yet, so each system warns the first time you start them:
+
+- **Windows.** SmartScreen shows "Windows protected your PC". Click More info, then Run anyway.
+- **macOS.** Open the `.dmg` and drag Sweep into Applications. The first launch is blocked because the app is not notarized. Open System Settings, then Privacy & Security, find the message about Sweep and click Open Anyway. On macOS 15 a right-click and Open no longer gets past this. From a terminal you can instead run `xattr -dr com.apple.quarantine /Applications/Sweep.app`. Keep the app in Applications: "Open at login" refuses a copy run from the disk image, or one that macOS runs from a temporary location (App Translocation).
+- **Linux.** Make the AppImage executable with `chmod +x` on the downloaded file, then run it. The `.deb` and `.rpm` install with your package manager, for example `sudo apt install ./<file>.deb` or `sudo dnf install ./<file>.rpm`.
+
+The CLI archive holds `sweep` (or `sweep.exe`), the licences and this README; put the binary in a folder on your `PATH`. Each archive has a `.sha256` file next to it that `sha256sum -c` accepts (`shasum -a 256 -c` on macOS). On macOS, if a browser downloaded the archive, clear the quarantine flag before the first run with `xattr -d com.apple.quarantine sweep`.
 
 ## How verdicts work
 
@@ -79,7 +99,7 @@ Git-ignored build and dependency folders (`node_modules`, `.next`, `.turbo`, `ta
 
 Gates 1, 2 and 4 to 6 decide whether the folder is listed at all. All six run immediately before the move, and only a clean pass lets it happen: a gate that trips, or that cannot run (git fails, the session registry or the process list cannot be read), leaves the folder in place and journals the reason.
 
-The move is a rename. It fails, is journaled as failed and leaves the folder where it was when a file inside is held open or when the repository is not on the same volume as the state directory. `sweep undo <run-id>` puts the folder back as it was; if its repository has been deleted in the meantime, the folder stays in quarantine and the failure says so.
+The move is a rename, never a copy. It fails, is journaled as failed and leaves the folder where it was when the repository is not on the same disk as the state directory, and on Windows when a file inside is held open. macOS and Linux let a rename go through even while a program has a file open, so there gates 3, 5 and 6 are what keep a folder in use in place. `sweep undo <run-id>` puts the folder back as it was; if its repository has been deleted in the meantime, the folder stays in quarantine and the failure says so.
 
 Moving a folder to quarantine frees nothing by itself: the space is released when the run is purged, at the end of `quarantine_days` or at once with `sweep purge --run <run-id>`. The size shown is the folder's apparent size. Files that are hard-linked elsewhere, as pnpm does from its store into `node_modules`, release their space only once the last link is gone, for example after `pnpm store prune`.
 
@@ -90,17 +110,19 @@ Moving a folder to quarantine frees nothing by itself: the space is released whe
 | Caches with a pruning cleaner | uv cache, pnpm store | `safe`, through `uv cache prune` and `pnpm store prune` |
 | Caches with a full-wipe cleaner | npm cache, pip cache | `review`, approvable (a full wipe can break a running install) |
 | Other tool caches | Gradle, Cargo registry, JetBrains, Playwright and Puppeteer browsers, Hugging Face and Ollama models, Bun, NuGet, Go build cache, Android emulator and system images | `review`, manual hint only |
-| Docker | Unused images, build cache | `review`, approvable, through `docker image prune --all` and `docker builder prune`, always on Docker Desktop's own engine. Containers and volumes are never touched, and sweep never runs `docker system prune`. Only listed while Docker is running; the space stays inside the data disk until that disk is compacted |
-| Virtual disks | Docker data disk | `review`, approvable from a run you start yourself, never in the background: see [Compacting Docker's data disk](#compacting-dockers-data-disk) |
-| Virtual disks | WSL distribution disks | `review`, manual hint only |
+| Docker (Windows only) | Unused images, build cache | `review`, approvable, through `docker image prune --all` and `docker builder prune`, always on Docker Desktop's own engine. Containers and volumes are never touched, and sweep never runs `docker system prune`. Only listed while Docker is running; the space stays inside the data disk until that disk is compacted |
+| Virtual disks (Windows only) | Docker data disk | `review`, approvable from a run you start yourself, never in the background: see [Compacting Docker's data disk](#compacting-dockers-data-disk) |
+| Virtual disks (Windows only) | WSL distribution disks | `review`, manual hint only |
 | Agent data | Claude Code session history and regenerable data folders, Codex session history, claude-mem database | `review`, manual hint only; memory folders are never counted |
 | Editor state | VS Code and Cursor workspace storage untouched for 30 days | `review`, manual hint only |
-| Temp | Temp entries older than `temp_min_age_days` | `review`, approvable (moved to quarantine) |
-| Temp | Crash dumps | `review`, manual hint only |
+| Temp (Windows only) | Temp entries older than `temp_min_age_days` | `review`, approvable (moved to quarantine) |
+| Temp (Windows only) | Crash dumps | `review`, manual hint only |
 | Worktrees | Linked worktrees of repositories found under the repository roots | by the gates above |
 | Build output | Git-ignored build and dependency folders in repositories with no git activity for 30 days, no live session and no process working in them | `review`, approvable (moved to quarantine as one item, by the gates above) |
 
-Repositories are searched one level deep in `Documents\Github`, `source\repos`, `code`, `dev` and `projects` under your home directory, plus any folder listed in `SWEEP_REPO_ROOTS` (semicolon-separated).
+Repositories are searched one level deep in `Documents/Github`, `source/repos`, `code`, `dev` and `projects` under your home directory, plus `src`, `git` and `workspace` on macOS and Linux and `Developer` on macOS, and any folder listed in `SWEEP_REPO_ROOTS` (separated by `;` on every system).
+
+Why some items are Windows only, and other differences between systems, are in [Differences between systems](#differences-between-systems).
 
 ## Commands
 
@@ -124,6 +146,8 @@ Repositories are searched one level deep in `Documents\Github`, `source\repos`, 
 
 ## Compacting Docker's data disk
 
+This section is about Windows only: on macOS and Linux sweep does not look at Docker, and never compacts or elevates anything.
+
 Docker Desktop keeps images, containers and volumes in one virtual disk, `docker_data.vhdx`. The file grows when needed and never shrinks: what `docker image prune` frees stays inside it until the disk is compacted. Compacting is the only thing sweep does that needs administrator rights, so it only happens when you approve `Docker data disk` in a run you started yourself (`sweep clean --apply --approve "Docker data disk"`, or the app). The background loop never does it.
 
 What happens, in order:
@@ -140,12 +164,33 @@ The journal records what the file actually lost. To do it by hand instead: quit 
 
 The desktop app shows the same scan, the journal, the quarantine and the settings, and it is what runs sweep in the background:
 
-- **Tray.** Closing the window leaves the app in the tray. Left-click the icon to reopen the window; the menu has Open and Quit. Only one instance runs: starting the app again brings up the existing window.
+- **Tray.** Closing the window leaves the app in the tray, or the menu bar on macOS. On Windows and macOS, left-click the icon to reopen the window; on Linux, clicking it opens the menu. The menu has Open and Quit, and its first line shows the free space, a low-space warning or an available update. Only one instance runs: starting the app again brings up the existing window.
 - **Background loop.** While the app runs, it scans every `scan_interval_minutes`, cleans opted-in safe items if automatic cleaning is on, and expires the quarantine. No console window is opened. `sweep daemon` is the console equivalent; run one or the other, since they share a lock.
-- **Start with Windows.** A switch in Settings adds a per-user value named `Sweep` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. At sign-in the app then starts with `--background`: in the tray, with no window. Turning the switch off removes the value. No elevation is needed.
+- **Start at login.** A switch in Settings, named "Start with Windows" on Windows, "Open at login" on macOS and "Start at login" on Linux, makes the app start with `--background` when you sign in: in the tray, with no window. On Windows it adds a per-user value named `Sweep` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. On macOS it writes the launch agent `~/Library/LaunchAgents/dev.sweep.app.plist`, and refuses while the app runs from the disk image or from a temporary location macOS moved it to (App Translocation): keep it in the Applications folder. On Linux it writes `~/.config/autostart/dev.sweep.app.desktop` (under `$XDG_CONFIG_HOME` if you set it), pointing at the AppImage when you run one. Turning the switch off removes that value or file. No elevation is needed.
 - **Quarantine.** The Quarantine screen lists every run with what it holds and when it expires. Restore puts a run back; Delete now permanently deletes it and frees its space at once, after a second click on the same button.
-- **Low disk space.** There is no pop-up notification. When free space on the volume holding your user profile is under `alert_free_gb`, the tray tooltip says so and the free-space figure in the app sidebar is highlighted.
+- **Low disk space.** There is no pop-up notification. When free space on the volume holding your home folder is under `alert_free_gb`, the first line of the tray menu says so, as does the tray tooltip on Windows and macOS, and the free-space figure in the app sidebar is highlighted.
 - **Languages.** The interface ships in English, French, Spanish, German, Portuguese, Italian, Japanese and Simplified Chinese. The language is picked from the system's preferred languages at launch and can be changed in Settings. Verdict reasons, manual hints and the reasons in the process list show in the app's language. The command line, the journal (including the result details on the History screen) and the MCP tools stay in English, and a scan saved by an older version of sweep shows its reasons in English until the next scan.
+
+### Updates
+
+The desktop app checks for a new version about a minute after it starts, then once a day while it runs, window open or not. The check is one request for `latest.json` from the project's GitHub releases and sends nothing about your disk (see [PRIVACY.md](PRIVACY.md)). Turn it off with "Check for updates automatically" in Settings; "Check now" next to it runs one check when you press it. The CLI never checks.
+
+- **Nothing is downloaded until you press Install.** A new version shows as a banner in the window and as the first line of the tray menu.
+- **Packages are signed.** The app checks the package's signature against the public key built into it before installing, and refuses one that does not match. A copy built without an update key, such as one you build from source, never checks and cannot update itself.
+- **Not during a run.** The app refuses to install an update while a scan, a clean or another sweep run is acting on the disk; install it once that has finished.
+- **Restart.** On Windows the installer closes Sweep, updates it and starts it again. On macOS and Linux the banner asks you to restart the app.
+- **Where it cannot update itself.** Replacing a `.deb` or `.rpm` copy needs administrator rights, which Sweep never asks for: those copies do not check for updates, and you get new versions from the [releases page](https://github.com/jrmy-dev/sweep/releases) or your package manager. Only the AppImage updates itself on Linux. On macOS, Sweep installs an update only where you can replace the app yourself; in a folder you cannot write, it tells you to download the new version instead.
+- **Older copies.** A copy installed before automatic updates existed cannot update itself: install one newer version by hand, and the ones after it can update themselves.
+
+## Differences between systems
+
+- **Windows only.** Docker (unused images, build cache, data disk compaction), WSL disks, temp files and crash dumps are only scanned on Windows. On macOS, Docker Desktop's data folder sits behind a privacy prompt and its disk file is sparse, so what a cleanup frees could not be measured honestly; on Linux, Docker Engine has no Docker Desktop context, and sweep never prunes another engine. Temp is left out because of the next point.
+- **Open files.** Windows refuses to move a file that a program holds open, which is one more guard for quarantine moves. macOS and Linux allow it, so there the remaining guards for a build folder are the activity gates (24 hours, 30 days) and the process working directories.
+- **Tray on Linux.** GNOME shows the tray icon only with an AppIndicator extension installed. Linux trays have no tooltip and no click on the icon: the first line of the menu carries the free space and the low-space warning. If the window stays blank (seen with some NVIDIA drivers and under Wayland), start the app with `WEBKIT_DISABLE_DMABUF_RENDERER=1` set.
+- **Folder access on macOS.** The first scan that looks into `~/Documents` (for `Documents/Github`) makes macOS ask whether Sweep may access the Documents folder. If you refuse, no repository there is found and nothing there is proposed.
+- **Tool lookup in the desktop app.** Started from the Finder, an application menu or at login, the app gets a short system `PATH`. On macOS and Linux it adds a fixed list of folders after that `PATH`: `/opt/homebrew/bin` (macOS), `/usr/local/bin`, `~/.local/bin`, `~/.cargo/bin`, `~/.bun/bin`, pnpm's folder (`~/Library/pnpm` or `~/.local/share/pnpm`), `~/.volta/bin` and `/snap/bin` (Linux). Tools installed through nvm are not found by the app, which then journals the cleaner as not found; the CLI started from your shell finds them.
+- **API key storage.** The key for the second opinion from Claude goes to Windows Credential Manager, the macOS Keychain, or the Secret Service on Linux (GNOME Keyring, KWallet). Without a running Secret Service, saving the key fails and says so. On Linux a copy is also cached in the kernel keyring (keyutils), in memory, until you restart or a few days after you log out; "Remove key" in Settings clears both copies, deleting the entry in your keyring app does not clear the cached one. On macOS, the app is signed ad hoc, so after each update macOS may ask once whether Sweep may read its saved key from the keychain; "Always Allow" stops the question until the next update.
+- **Sizes.** sweep counts in binary units (1 GB is 1024³ bytes), as Windows Explorer does. Finder and GNOME Files count in decimal units, so they show a larger number for the same folder.
 
 ## Agent integration
 
@@ -166,6 +211,10 @@ The tools never start a scan; they read the report the CLI or the background loo
 claude mcp add sweep -- "C:\path\to\sweep.exe" mcp
 ```
 
+```sh
+claude mcp add sweep -- /path/to/sweep mcp
+```
+
 Whatever these tools return ends up in the agent's context, and so with that agent's provider. See [PRIVACY.md](PRIVACY.md).
 
 **Session hook.** `sweep hook` is meant for a Claude Code `SessionStart` hook. When free space is under `alert_free_gb` it prints one line telling the agent that space is low, to avoid creating large caches or extra worktrees, and to mention `sweep clean` to you. Otherwise it prints nothing. It does not scan, clean or write anything, and any error reads as "nothing to say" so it cannot break a session start.
@@ -174,7 +223,15 @@ Whatever these tools return ends up in the agent's context, and so with that age
 
 ## Configuration
 
-Settings live in `config.toml` in the state directory, `%LOCALAPPDATA%\sweep` by default. `sweep config` prints the path and the values in use, and the app's Settings screen edits the same file. Missing keys fall back to their defaults, and out-of-range values are clamped when the file is read.
+Settings live in `config.toml` in the state directory. `sweep config` prints the path and the values in use, and the app's Settings screen edits the same file. Missing keys fall back to their defaults, and out-of-range values are clamped when the file is read.
+
+| | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| State directory (journal, last scan, lock) | `%LOCALAPPDATA%\sweep` | `~/Library/Application Support/sweep` | `$XDG_STATE_HOME/sweep`, by default `~/.local/state/sweep` |
+| Settings | `config.toml` in the state directory | same | same |
+| Quarantine | `quarantine` in the state directory | same | same |
+
+`SWEEP_STATE_DIR` replaces the state directory on every system.
 
 | Key | Default | Range | Meaning |
 | --- | --- | --- | --- |
@@ -188,8 +245,9 @@ Settings live in `config.toml` in the state directory, `%LOCALAPPDATA%\sweep` by
 | `worktree_min_age_days` | `3` | 1 to 3,650 | A worktree active more recently is never `safe`. |
 | `temp_min_age_days` | `7` | 1 to 3,650 | Age after which temp entries are counted. |
 | `transcript_min_age_days` | `14` | 1 to 3,650 | Age after which session history is counted. |
-| `restart_containers` | `true` | | After Docker's data disk is compacted, start again the containers that were running before it. |
-| `ai_review` | `false` | | Desktop app only. Shows an "Ask Claude" button on the review items; the API key itself is kept in Windows Credential Manager, not here. See [PRIVACY.md](PRIVACY.md). |
+| `restart_containers` | `true` | | Windows only. After Docker's data disk is compacted, start again the containers that were running before it. |
+| `ai_review` | `false` | | Desktop app only. Shows an "Ask Claude" button on the review items; the API key itself is kept in the system's credential store (Windows Credential Manager, the macOS Keychain or the Secret Service on Linux), not here. See [PRIVACY.md](PRIVACY.md). |
+| `check_updates` | `true` | | Desktop app only. Checks GitHub for a new version shortly after the app starts, then once a day. See [Updates](#updates). |
 
 ### Automatic cleaning
 
@@ -217,7 +275,7 @@ Environment variables:
 | `SWEEP_STATE_DIR` | Overrides the state directory. |
 | `SWEEP_REPO_ROOTS` | Extra folders to search for repositories, separated by `;`. |
 
-Cache locations follow the tools' own overrides where they exist (`UV_CACHE_DIR`, `PIP_CACHE_DIR`, `NPM_CONFIG_CACHE`, `CARGO_HOME`, `GRADLE_USER_HOME`).
+Cache locations follow the tools' own overrides where they exist (`UV_CACHE_DIR`, `PIP_CACHE_DIR`, `NPM_CONFIG_CACHE`, `CARGO_HOME`, `GRADLE_USER_HOME`, `GOCACHE`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`). On Linux, the default cache and data folders follow `XDG_CACHE_HOME` and `XDG_DATA_HOME` when they are absolute paths; uv's cache follows `XDG_CACHE_HOME` on macOS too.
 
 ## Safety model
 
@@ -228,12 +286,12 @@ Cache locations follow the tools' own overrides where they exist (`UV_CACHE_DIR`
 - **Everything is journaled, before and after.** Each action is appended to the journal and synced to disk as an intent before the disk is touched, then again with its result. Skips and failures are recorded with their reason.
 - **Automatic cleaning is off by default and opt-in per rule.** It only ever takes `safe` items of the rules you listed, and worktree removals and quarantine moves are capped per pass.
 - **Approvals are exact.** `--approve` needs the whole label of a `review` candidate that has an action. For a worktree, the approval covers the `review` verdict you saw: if the recheck before removal finds it has turned `keep`, it is spared. For a build folder the approval holds only while every gate still passes at the moment of the move, and a gate that cannot run counts as tripped.
-- **Cleaners run defensively.** A tool's cleaner is resolved on absolute `PATH` entries only, skipped while that tool or one of its launchers is running (except uv, whose own prune waits for its other processes), run at most once per 24 hours, and killed after 10 minutes.
+- **Cleaners run defensively.** A tool's cleaner is resolved on absolute `PATH` entries only (on macOS and Linux, the `PATH` sweep started with followed by a fixed list of folders, see [Differences between systems](#differences-between-systems); never through a login shell), skipped while that tool or one of its launchers is running (except uv, whose own prune waits for its other processes), run at most once per 24 hours, and killed after 10 minutes.
 - **Links are not followed.** A link or junction is never measured through, and never moved on its own: a build folder that is itself one is not a candidate. Links inside a folder that is moved go with it, untouched.
 - **One run at a time.** A lock file prevents the background loop and a manual run from acting on the same items.
 - **Agents can look, not clean.** The MCP tools and the session hook are read-only. The one exception is the opt-in `SessionEnd` hook, which only removes the worktree of the session that ended, through the same gates and journal as a manual clean; nothing an agent says can widen it.
 - **Processes are only listed.** `sweep ps` never ends a process.
-- **Local by default.** No telemetry, no account. The only network call is the optional second opinion from Claude in the desktop app: off by default, your own API key, sent only when you press "Ask Claude", metadata only, and advice only (it never changes a verdict or what is cleaned). See [PRIVACY.md](PRIVACY.md).
+- **Local by default.** No telemetry, no account, and the CLI makes no network call. The desktop app makes two kinds: the update check, with the package download when you press Install, on by default and off with a switch in Settings, which asks GitHub for the latest version and sends nothing about your disk; and the optional second opinion from Claude: off by default, your own API key, sent only when you press "Ask Claude", metadata only, and advice only (it never changes a verdict or what is cleaned). See [PRIVACY.md](PRIVACY.md).
 
 ## Build from source
 
@@ -248,13 +306,24 @@ cargo build --release
 .\target\release\sweep.exe clean --apply
 ```
 
-The desktop app (Tauri and Svelte) lives in `app/` and additionally needs Node.js and pnpm:
+```sh
+git clone https://github.com/jrmy-dev/sweep.git
+cd sweep
+cargo build --release
+./target/release/sweep scan
+./target/release/sweep clean                # dry run
+./target/release/sweep clean --apply
+```
 
-```powershell
+The desktop app (Tauri and Svelte) lives in `app/` and additionally needs Node.js and pnpm. On Linux it also needs the WebKitGTK and tray libraries, for example on Debian and Ubuntu `sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev pkg-config`:
+
+```sh
 cd app
 pnpm install
 pnpm tauri build
 ```
+
+A build made this way has no update key, so it never checks for updates.
 
 Run the tests with `cargo test`.
 
@@ -262,12 +331,13 @@ Run the tests with `cargo test`.
 
 Planned and not implemented yet:
 
-- Code-signed release binaries
+- Code-signed release binaries, and notarized ones on macOS
+- Linux builds for arm64
 - winget and Scoop packages
 
 ## How it compares
 
-Several good tools already reclaim developer disk space. [kondo](https://github.com/tbillington/kondo) and [npkill](https://github.com/voidcosmos/npkill) find and remove build and dependency folders across projects, and [WizTree](https://diskanalyzer.com/) shows where space went on a whole drive. None of them is aware of git state, so they cannot tell you whether a worktree holds a commit that exists nowhere else or whether a session is running inside it; that question is what sweep is built around. yardmaster is the closest in spirit and is a broader dashboard for agent worktrees. sweep is narrower: Windows only, verdicts first, and no deletion without a journal entry. If one of those tools already fits your workflow, keep using it.
+Several good tools already reclaim developer disk space. [kondo](https://github.com/tbillington/kondo) and [npkill](https://github.com/voidcosmos/npkill) find and remove build and dependency folders across projects, and [WizTree](https://diskanalyzer.com/) shows where space went on a whole drive. None of them is aware of git state, so they cannot tell you whether a worktree holds a commit that exists nowhere else or whether a session is running inside it; that question is what sweep is built around. yardmaster is the closest in spirit and is a broader dashboard for agent worktrees. sweep is narrower: verdicts first, and no deletion without a journal entry. If one of those tools already fits your workflow, keep using it.
 
 ## Licence
 

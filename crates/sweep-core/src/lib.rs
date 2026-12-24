@@ -16,6 +16,8 @@ pub use candidate::{Action, Candidate, Kind, Verdict};
 
 #[derive(Debug, Clone)]
 pub struct ScanConfig {
+    /// `std::env::consts::OS` in a real run; tests set another one to check its paths here.
+    pub os: &'static str,
     pub home: PathBuf,
     pub local_app_data: PathBuf,
     pub roaming_app_data: PathBuf,
@@ -30,12 +32,14 @@ pub struct ScanConfig {
 
 impl ScanConfig {
     pub fn from_env() -> Option<Self> {
+        let os = std::env::consts::OS;
         let home = dirs::home_dir()?;
         let local_app_data = dirs::data_local_dir()?;
         let roaming_app_data = dirs::config_dir()?;
         let extra_roots = std::env::var("SWEEP_REPO_ROOTS").unwrap_or_default();
-        let repo_roots = distinct_roots(
-            ["Documents/Github", "source/repos", "code", "dev", "projects"]
+        let repo_roots = distinct_roots_for(
+            os,
+            default_roots(os)
                 .iter()
                 .map(|p| home.join(p))
                 .chain(split_roots(&extra_roots))
@@ -43,6 +47,7 @@ impl ScanConfig {
                 .collect(),
         );
         Some(Self {
+            os,
             home,
             local_app_data,
             roaming_app_data,
@@ -60,11 +65,24 @@ fn split_roots(value: &str) -> impl Iterator<Item = PathBuf> + '_ {
     value.split(';').map(str::trim).filter(|root| !root.is_empty()).map(PathBuf::from)
 }
 
+/// Folders under the home directory where people usually keep their repositories.
+fn default_roots(os: &str) -> &'static [&'static str] {
+    match os {
+        "windows" => &["Documents/Github", "source/repos", "code", "dev", "projects"],
+        "macos" => &["Documents/Github", "source/repos", "code", "dev", "projects", "Developer", "src", "git", "workspace"],
+        _ => &["Documents/Github", "source/repos", "code", "dev", "projects", "src", "git", "workspace"],
+    }
+}
+
 /// A root listed twice would report each of its repositories twice. Spellings differ for the same
-/// folder: `Github` and `GitHub` on a case-insensitive disk, or `\` and `/` separators.
-fn distinct_roots(mut roots: Vec<PathBuf>) -> Vec<PathBuf> {
-    roots.sort_by_cached_key(|p| rules::git::normalize(p));
-    roots.dedup_by_key(|p| rules::git::normalize(p));
+/// folder: `Github` and `GitHub` on a case-insensitive disk, or `\` and `/` separators. Windows
+/// and macOS disks ignore case by default, Linux ones do not; merging two real folders by mistake
+/// only skips one of them.
+fn distinct_roots_for(os: &str, mut roots: Vec<PathBuf>) -> Vec<PathBuf> {
+    let fold_case = matches!(os, "windows" | "macos");
+    let key = |p: &PathBuf| rules::git::unify(&rules::git::resolve(p).to_string_lossy(), fold_case);
+    roots.sort_by_cached_key(key);
+    roots.dedup_by_key(|p| key(p));
     roots
 }
 
@@ -87,7 +105,8 @@ pub fn scan(config: &ScanConfig) -> ScanReport {
     candidates.extend(worktrees);
     candidates.extend(builds);
     candidates.extend(docker);
-    candidates.retain(|c| c.bytes > 0);
+    // A path that is not valid UTF-8 cannot be saved in the report, and would make it fail whole.
+    candidates.retain(|c| c.bytes > 0 && c.path.to_str().is_some());
     // Approvals name a candidate by its label, so two candidates must never share one
     // (same folder name in two repositories, for instance): the path settles it.
     let mut seen = std::collections::HashMap::<String, usize>::new();
@@ -133,14 +152,38 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         std::fs::create_dir(dir.join("Github")).unwrap();
         std::fs::create_dir(dir.join("other")).unwrap();
-        let roots = distinct_roots(vec![
-            dir.join("Github"),
-            dir.join("other"),
-            dir.join("GitHub"),
-            PathBuf::from(format!("{}/Github/", dir.display())),
-        ]);
+        let roots = distinct_roots_for(
+            "windows",
+            vec![dir.join("Github"), dir.join("other"), dir.join("GitHub"), PathBuf::from(format!("{}/Github/", dir.display()))],
+        );
         std::fs::remove_dir_all(&dir).unwrap();
         // The first spelling of each folder is the one kept.
         assert_eq!(roots, [dir.join("Github"), dir.join("other")]);
+    }
+
+    #[test]
+    fn case_variants_stay_distinct_on_linux() {
+        let dir = std::env::temp_dir().join(format!("sweep-roots-case-{}", std::process::id()));
+        // Neither child is created: on a case-insensitive disk resolving them would return one
+        // spelling for both, and the folding itself is what is checked here.
+        std::fs::create_dir(&dir).unwrap();
+        let variants = vec![dir.join("Github"), dir.join("GitHub"), PathBuf::from(format!("{}/Github/", dir.display()))];
+        let linux = distinct_roots_for("linux", variants.clone());
+        let macos = distinct_roots_for("macos", variants);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(linux.len(), 2, "{linux:?}");
+        assert!(linux.contains(&dir.join("Github")) && linux.contains(&dir.join("GitHub")));
+        assert_eq!(macos.len(), 1, "{macos:?}");
+    }
+
+    #[test]
+    fn default_roots_add_the_usual_unix_folders() {
+        assert_eq!(default_roots("windows"), ["Documents/Github", "source/repos", "code", "dev", "projects"]);
+        for os in ["macos", "linux", "freebsd"] {
+            assert!(default_roots(os).starts_with(default_roots("windows")), "{os}");
+            assert!(["src", "git", "workspace"].iter().all(|root| default_roots(os).contains(root)), "{os}");
+        }
+        assert!(default_roots("macos").contains(&"Developer"));
+        assert!(!default_roots("linux").contains(&"Developer"));
     }
 }

@@ -12,6 +12,7 @@ pub mod quarantine;
 pub mod session_end;
 mod tool;
 
+use std::ffi::OsString;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
@@ -31,7 +32,7 @@ impl State {
             // Absolute, because the journal stores quarantine paths and `undo` may run from anywhere.
             Some(dir) if !dir.is_empty() => std::path::absolute(dir).ok()?,
             Some(_) => return None,
-            None => PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("sweep"),
+            None => default_root(std::env::consts::OS, |name| std::env::var_os(name))?,
         };
         Some(Self { root })
     }
@@ -55,6 +56,20 @@ impl State {
             Err(TryLockError::WouldBlock) => Err(io::Error::new(io::ErrorKind::WouldBlock, Locked { path })),
             Err(TryLockError::Error(e)) => Err(e),
         }
+    }
+}
+
+/// Where each OS keeps per-user application state, `get` reading the environment. Taken by
+/// parameter so every branch runs in the tests of any OS.
+fn default_root(os: &str, get: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    // Relative values are ignored, as the XDG specification says: the journal stores absolute
+    // quarantine paths, and `undo` may run from another directory.
+    let absolute = |name: &str| get(name).map(PathBuf::from).filter(|path| path.is_absolute());
+    match os {
+        "windows" => Some(PathBuf::from(get("LOCALAPPDATA")?).join("sweep")),
+        // macOS has no XDG state directory of its own.
+        "macos" => Some(absolute("HOME")?.join("Library").join("Application Support").join("sweep")),
+        _ => Some(absolute("XDG_STATE_HOME").or_else(|| Some(absolute("HOME")?.join(".local").join("state")))?.join("sweep")),
     }
 }
 
@@ -100,3 +115,35 @@ impl Lock {
 }
 
 pub use sweep_core::now_millis;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_state_folder_follows_each_os() {
+        // Built from the temp directory so that they are absolute on the OS running the test.
+        let (home, xdg, local) = (std::env::temp_dir().join("home"), std::env::temp_dir().join("xdg-state"), std::env::temp_dir().join("local"));
+        let env = |name: &str| match name {
+            "HOME" => Some(home.clone().into_os_string()),
+            "XDG_STATE_HOME" => Some(xdg.clone().into_os_string()),
+            "LOCALAPPDATA" => Some(local.clone().into_os_string()),
+            _ => None,
+        };
+        assert_eq!(default_root("windows", env), Some(local.join("sweep")));
+        assert_eq!(default_root("macos", env), Some(home.join("Library/Application Support/sweep")));
+        assert_eq!(default_root("linux", env), Some(xdg.join("sweep")));
+        assert_eq!(default_root("freebsd", env), Some(xdg.join("sweep")));
+
+        // A relative XDG_STATE_HOME is ignored, as the XDG specification says.
+        let relative = |name: &str| if name == "XDG_STATE_HOME" { Some(OsString::from("relative/state")) } else { env(name) };
+        assert_eq!(default_root("linux", relative), Some(home.join(".local/state/sweep")));
+
+        // Without a home there is nowhere to put the journal.
+        let homeless = |name: &str| if name == "HOME" { None } else { relative(name) };
+        assert_eq!(default_root("macos", homeless), None);
+        assert_eq!(default_root("linux", homeless), None);
+        assert_eq!(default_root("macos", |name: &str| (name == "HOME").then(|| OsString::from("home"))), None);
+        assert_eq!(default_root("windows", |_: &str| None), None);
+    }
+}

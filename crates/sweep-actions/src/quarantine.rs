@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use sweep_core::Candidate;
@@ -90,10 +90,23 @@ pub(crate) fn move_into(run: &mut Run, candidate: &Candidate, original: PathBuf,
             entry.outcome = Outcome::Done;
         }
         Err(e) => {
-            entry = Entry { bytes: 0, quarantined_at: None, outcome: Outcome::failed(&e), ..entry };
+            let outcome = move_failed(&e, &run.state.quarantine_dir());
+            entry = Entry { bytes: 0, quarantined_at: None, outcome, ..entry };
         }
     }
     run.record(entry)
+}
+
+/// The OS words a move across volumes as a bare "cross-device link". sweep never copies and
+/// deletes in place of a rename, so the item stays, and the journal says why in plain words.
+fn move_failed(error: &io::Error, quarantine: &Path) -> Outcome {
+    let mut outcome = Outcome::failed(error);
+    if error.kind() == io::ErrorKind::CrossesDevices
+        && let Outcome::Failed { error, .. } = &mut outcome
+    {
+        *error = format!("on a different disk than the quarantine folder ({}); it stays where it was", quarantine.display());
+    }
+    outcome
 }
 
 /// Puts back everything a run quarantined. Items whose original path is occupied again, and every
@@ -241,4 +254,22 @@ fn delete_run(state: &State, created_ms: u64, path: PathBuf, trigger: Trigger) -
     entry.at_ms = now_millis();
     journal::append(state, &entry)?;
     Ok(entry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A real move across volumes needs a second file system, which a temporary folder cannot
+    // provide; the journaling around the move is covered by the tests of `clean`.
+    #[test]
+    fn a_move_across_volumes_is_explained_and_keeps_its_translation() {
+        let quarantine = std::env::temp_dir().join("sweep-state").join("quarantine");
+        let crossed = move_failed(&io::Error::from(io::ErrorKind::CrossesDevices), &quarantine);
+        let error = format!("on a different disk than the quarantine folder ({}); it stays where it was", quarantine.display());
+        assert_eq!(crossed, Outcome::Failed { error, error_text: Some(Text::new("journal.other_volume")) });
+
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        assert_eq!(move_failed(&denied, &quarantine), Outcome::failed(&denied));
+    }
 }

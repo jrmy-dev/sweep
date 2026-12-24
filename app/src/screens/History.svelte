@@ -101,7 +101,7 @@
       <span class="muted" title={absolute(e.at_ms)}>{#if cont}<span class="sr-only">{time(e.at_ms)}</span>{:else}{time(e.at_ms)}{/if}</span>
       <span class="muted clip trigger">{#if cont}<span class="sr-only">{tr('trigger', e.trigger)}</span>{:else}{tr('trigger', e.trigger)}{/if}</span>
       <span class="action clip" title={tr('action', e.action)}>{tr('action', e.action)}</span>
-      <span class="clip" title={e.label}>{e.label}</span>
+      <span class="label clip" title={e.label}>{e.label}</span>
       <span class="result clip" title={e.detail ? `${status} · ${plain(line)}` : status}><span class="st {e.status}">{status}</span>{#if e.detail}<span class="detail">{' · '}{@render sentence(parts)}</span>{/if}</span>
       <span class="right">{#if e.bytes > 0}<Size bytes={e.bytes} />{:else}<span class="muted">–</span>{/if}</span>
       <!-- Says the row opens: nothing else on it looks like a control. -->
@@ -342,6 +342,16 @@
     }
     .narrowest-only {
       display: block;
+    }
+    /* The item column still cut worktree names to a few letters: the item wraps and the row grows to fit it. */
+    .entry {
+      height: auto;
+      min-height: var(--row);
+      padding-block: 4px;
+    }
+    .label {
+      white-space: normal;
+      overflow-wrap: anywhere;
     }
     dl {
       grid-template-columns: max-content minmax(0, 1fr);

@@ -38,5 +38,31 @@ pub fn background(program: impl AsRef<OsStr>, breakaway: bool) -> Command {
     }
     #[cfg(not(windows))]
     let _ = breakaway;
+    // A group of its own, so that a signal sent to the parent's group (Ctrl+C, a closed
+    // terminal, or a hook runner ending its child's group on timeout) does not reach it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
     command
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn a_background_child_leads_its_own_process_group() {
+        use std::process::Stdio;
+
+        let child = super::background("/bin/sh", false)
+            .args(["-c", "ps -o pgid= -p $$"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), pid.to_string());
+    }
 }

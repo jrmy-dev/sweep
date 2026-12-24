@@ -9,7 +9,7 @@ use serde::Deserialize;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 use crate::candidate::Text;
-use crate::rules::git::{comparable_session_cwds, is_inside, normalize};
+use crate::rules::git::{comparable_session_cwds, is_inside, liveness_key};
 
 /// Seconds between the Windows FILETIME epoch (1601) and the Unix epoch.
 const FILETIME_UNIX_OFFSET_SECS: u64 = 11_644_473_600;
@@ -51,7 +51,7 @@ pub struct Liveness {
 
 impl Liveness {
     pub fn capture(home: &Path) -> Self {
-        let normalize_all = |paths: Vec<PathBuf>| paths.iter().map(|p| normalize(p)).collect::<Vec<_>>();
+        let normalize_all = |paths: Vec<PathBuf>| paths.iter().map(|p| liveness_key(p)).collect::<Vec<_>>();
         let Some(processes) = ProcessSnapshot::capture() else {
             return Self { session_cwds: None, process_cwds: None };
         };
@@ -62,7 +62,7 @@ impl Liveness {
         }
     }
 
-    /// Why `dir` (in `normalize` form) is in use, going by the signals that could be read.
+    /// Why `dir` (in `liveness_key` form) is in use, going by the signals that could be read.
     /// Only something running inside `dir` counts: a session opened in the home folder would
     /// otherwise claim every repository on the disk.
     pub(crate) fn user_inside(&self, dir: &str) -> Option<(String, Text)> {
@@ -296,6 +296,14 @@ mod tests {
         let processes = ProcessSnapshot::capture().unwrap();
         home.write_session("a.json", &format!(r#"{{"pid":{}}}"#, std::process::id()));
         assert_eq!(live_session_cwds(&home.0, &processes), Some(vec![std::env::current_dir().unwrap()]));
+    }
+
+    #[test]
+    fn a_session_spelled_in_another_case_still_keeps_the_folder() {
+        let liveness = Liveness { session_cwds: Some(vec![liveness_key(Path::new("/x/Repo"))]), process_cwds: Some(Vec::new()) };
+        assert!(liveness.user_inside(&liveness_key(Path::new("/x/repo"))).is_some());
+        let liveness = Liveness { session_cwds: Some(Vec::new()), process_cwds: Some(vec![liveness_key(Path::new("/x/REPO/src"))]) };
+        assert!(liveness.user_inside(&liveness_key(Path::new("/x/repo"))).is_some());
     }
 
     #[test]

@@ -3,7 +3,9 @@
   import { onDestroy, tick } from 'svelte';
   import { api } from '../lib/api.js';
   import { languages, locale, setLocale, t } from '../lib/i18n.svelte.js';
+  import { os } from '../lib/platform.js';
   import { settings, settingsDirty } from '../lib/settings.svelte.js';
+  import { updates } from '../lib/updates.svelte.js';
 
   let saving = $state(false);
   let saved = $state(false);
@@ -44,6 +46,9 @@
   // Applied at once rather than on save: it is a system setting, not part of the config file.
   // Refreshed silently on each visit: the last known value stays on screen meanwhile, so the switch does not slide.
   let startupBusy = $state(false);
+  // Each system names its own start-at-login switch, and only macOS puts Sweep in a menu bar rather than a tray.
+  const startupLabel = { windows: 'settings.startup', macos: 'settings.startupMac', linux: 'settings.startupLinux' }[os];
+  const startupHint = os === 'macos' ? 'settings.startupHintMac' : 'settings.startupHint';
   api.autostart().then((on) => (settings.startup = on), () => (settings.startup ??= false));
 
   // `min` and `max` mirror the bounds the backend clamps to (`Config::clamped`), so the form refuses what would be rewritten anyway.
@@ -85,8 +90,9 @@
     }
   }
 
-  // Also applied at once: the key goes to Windows Credential Manager, never into the config file,
+  // Also applied at once: the key goes to the system's credential store, never into the config file,
   // and the window only ever learns whether one is saved.
+  const keySavedText = { windows: 'settings.aiKeySaved', macos: 'settings.aiKeySavedMac', linux: 'settings.aiKeySavedLinux' }[os];
   let keyInput = $state('');
   let keyBusy = $state(false);
   let keyField = $state();
@@ -126,6 +132,16 @@
     }
   }
 
+  // The button stays focusable while unavailable (aria-disabled), so the guard lives here; failures reach the banner.
+  function checkNow() {
+    if (!updates.view?.can_install) return;
+    updates.check();
+  }
+  // Once installed, the banner says what to do next: "latest version" would contradict it until the restart.
+  const checkResult = $derived(
+    updates.checking || updates.phase === 'ready' ? '' : updates.checked ? (updates.view?.available ? t('settings.updateFound', { version: updates.view.available.version }) : t('settings.upToDate')) : '',
+  );
+
   async function save() {
     // Enter in a field submits too, and the button only looks disabled.
     if (saving || !dirty) return;
@@ -156,7 +172,7 @@
     <h2>{t('settings.general')}</h2>
     <div class="panel">
       <div class="field">
-        <div class="text"><label for="startup">{t('settings.startup')}</label><p class="muted" id="startup-hint">{t('settings.startupHint')}</p></div>
+        <div class="text"><label for="startup">{t(startupLabel)}</label><p class="muted" id="startup-hint">{t(startupHint)}</p></div>
         <!-- Unknown on a first visit: an empty slot rather than a switch that would read "off", then slide. -->
         {#if settings.startup === undefined}
           <span class="switch-slot" aria-hidden="true"></span>
@@ -175,6 +191,28 @@
           <ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" />
         </span>
       </div>
+    </div>
+
+    <h2>{t('settings.updates')}</h2>
+    <div class="panel">
+      <div class="field">
+        <div class="text">
+          <span class="name">{updates.view ? t('settings.version', { version: updates.view.current }) : ''}</span>
+          {#if updates.view && !updates.view.can_install}
+            <p class="muted selectable" id="check-hint">{t('settings.noUpdater')}</p>
+          {:else}
+            <p class="muted check-result" id="check-hint" role="status">{checkResult}</p>
+          {/if}
+        </div>
+        <button class="btn" type="button" aria-describedby="check-hint" aria-disabled={updates.checking || !updates.view?.can_install} onclick={checkNow}><span class="swap"><span class:off={updates.checking}>{t('settings.checkNow')}</span><span class:off={!updates.checking}>{t('settings.checking')}</span></span></button>
+      </div>
+      <!-- A copy that cannot update itself never checks, so the switch would do nothing. -->
+      {#if !updates.view || updates.view.can_install}
+        <div class="field">
+          <div class="text"><label for="check-updates">{t('settings.checkUpdates')}</label><p class="muted" id="check-updates-hint">{t('settings.checkUpdatesHint')}</p></div>
+          <input id="check-updates" type="checkbox" role="switch" aria-describedby="check-updates-hint" bind:checked={settings.config.check_updates} />
+        </div>
+      {/if}
     </div>
 
     <h2>{t('settings.cleaning')}</h2>
@@ -197,10 +235,13 @@
           {/each}
         </div>
       </div>
-      <div class="field">
-        <div class="text"><label for="restart">{t('settings.restartContainers')}</label><p class="muted" id="restart-hint">{t('settings.restartContainersHint')}</p></div>
-        <input id="restart" type="checkbox" role="switch" aria-describedby="restart-hint" bind:checked={settings.config.restart_containers} />
-      </div>
+      <!-- Compacting Docker's data disk only exists on Windows. -->
+      {#if os === 'windows'}
+        <div class="field">
+          <div class="text"><label for="restart">{t('settings.restartContainers')}</label><p class="muted" id="restart-hint">{t('settings.restartContainersHint')}</p></div>
+          <input id="restart" type="checkbox" role="switch" aria-describedby="restart-hint" bind:checked={settings.config.restart_containers} />
+        </div>
+      {/if}
     </div>
 
     <h2>{t('settings.claude')}</h2>
@@ -212,7 +253,7 @@
           <div class="extra">
             <!-- Left empty while unknown: the row keeps its height instead of swapping once the answer lands. -->
             {#if settings.keySaved}
-              <span class="muted">{t('settings.aiKeySaved')}</span>
+              <span class="muted">{t(keySavedText)}</span>
               <button class="btn quiet" type="button" aria-disabled={keyBusy} bind:this={removeBtn} onclick={removeKey}>{t('settings.aiKeyRemove')}</button>
             {:else if settings.keySaved === false}
               <input type="password" autocomplete="off" spellcheck="false" placeholder={t('settings.aiKeyPlaceholder')} aria-label={t('settings.aiKeyPlaceholder')} bind:this={keyField} bind:value={keyInput} onkeydown={(e) => e.key === 'Enter' && (e.preventDefault(), saveKey())} />
@@ -338,11 +379,19 @@
   .rule-name {
     font-weight: 550;
   }
+  /* The releases address is meant to be copied: the body turns selection off everywhere else. */
+  .selectable {
+    user-select: text;
+  }
   .text p {
     font-size: 12px;
     line-height: 16px;
     margin-top: 2px;
     text-wrap: pretty;
+  }
+  /* Holds its line while empty, so the result does not push the panels below down when it lands. */
+  .check-result {
+    min-height: 16px;
   }
   .switch-slot {
     width: 40px;

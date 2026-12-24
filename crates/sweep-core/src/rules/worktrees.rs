@@ -8,7 +8,7 @@ use rayon::prelude::*;
 use crate::candidate::{Action, Candidate, Kind, Text, Verdict};
 use crate::sessions::Liveness;
 use crate::rules::builds::artifact_names;
-use crate::rules::git::{git, is_inside, normalize, repositories};
+use crate::rules::git::{git, is_inside, liveness_key, normalize, repositories};
 use crate::size::{dir_size, is_older, is_tree_older};
 use crate::ScanConfig;
 
@@ -228,7 +228,7 @@ fn gates(
     if wt.locked {
         return (Verdict::Keep, said("Locked by git, likely in use by a session", "reason.wt_locked"));
     }
-    if let Some(reason) = liveness.user_within(&normalize(&wt.path), &normalize(repo)) {
+    if let Some(reason) = liveness.user_within(&liveness_key(&wt.path), &liveness_key(repo)) {
         return (Verdict::Keep, reason);
     }
 
@@ -983,12 +983,12 @@ mod tests {
     fn live_session_or_process_is_keep() {
         let fx = Fixture::new("claimed");
         let wt = fx.agent_worktree();
-        let inside = vec![normalize(&wt.path.join("src"))];
-        let parent = vec![normalize(&fx.repo())];
-        let between = vec![normalize(&fx.repo().join(".claude"))];
-        let sibling = vec![normalize(&fx.repo().join(".claude/worktrees/agent-2"))];
+        let inside = vec![liveness_key(&wt.path.join("src"))];
+        let parent = vec![liveness_key(&fx.repo())];
+        let between = vec![liveness_key(&fx.repo().join(".claude"))];
+        let sibling = vec![liveness_key(&fx.repo().join(".claude/worktrees/agent-2"))];
         // A session in the folder holding the repository, like one opened in the home folder.
-        let above = vec![normalize(&fx.root)];
+        let above = vec![liveness_key(&fx.root)];
 
         for cwds in [inside.clone(), parent.clone(), between] {
             let liveness = Liveness { session_cwds: Some(cwds), ..nobody() };
@@ -1009,7 +1009,7 @@ mod tests {
         let fx = Fixture::new("outside");
         let wt = fx.worktree("../.claude-worktrees/repo/agent");
         assert_eq!(verdict(&fx.repo(), &wt, &nobody(), OLD).0, Verdict::Safe);
-        let holder = vec![normalize(&fx.root.join(".claude-worktrees/repo"))];
+        let holder = vec![liveness_key(&fx.root.join(".claude-worktrees/repo"))];
         let liveness = Liveness { session_cwds: Some(holder), ..nobody() };
         assert_eq!(verdict(&fx.repo(), &wt, &liveness, OLD).0, Verdict::Keep);
     }

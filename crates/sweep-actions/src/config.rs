@@ -37,6 +37,8 @@ pub struct Config {
     /// Lets the desktop app send `review` items' metadata to the Claude API for a second
     /// opinion. Off by default; the opinion never changes a verdict or what gets cleaned.
     pub ai_review: bool,
+    /// Lets the desktop app ask GitHub for a newer version shortly after it starts, then daily.
+    pub check_updates: bool,
 }
 
 impl Default for Config {
@@ -54,6 +56,7 @@ impl Default for Config {
             transcript_min_age_days: 14,
             restart_containers: true,
             ai_review: false,
+            check_updates: true,
         }
     }
 }
@@ -112,6 +115,14 @@ mod tests {
         assert_eq!(config.alert_free_gb, Config::default().alert_free_gb);
         assert!(config.auto_clean_rules.is_empty());
         assert_eq!(config.max_auto_bytes_per_tick_gb, 20);
+        assert!(config.check_updates);
+    }
+
+    #[test]
+    fn an_older_config_turns_update_checks_on() {
+        let older = "auto_clean = false\nauto_clean_rules = []\nscan_interval_minutes = 30\nai_review = true\n";
+        assert!(toml::from_str::<Config>(older).unwrap().check_updates);
+        assert!(!toml::from_str::<Config>("check_updates = false\n").unwrap().check_updates);
     }
 
     #[test]
