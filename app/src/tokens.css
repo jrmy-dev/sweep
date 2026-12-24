@@ -1,22 +1,39 @@
 :root {
   color-scheme: light dark;
 
-  --bg-0: light-dark(#fcfcfb, #111110);
-  --bg-1: light-dark(#f5f5f3, #191918);
-  --bg-2: light-dark(#ececE9, #222221);
+  /* Window and sidebar sit on the base; the content layer is lighter in both themes. */
+  --bg-base: light-dark(#f3f3f1, #161615);
+  --bg-0: light-dark(#fcfcfb, #1c1c1b);
+  --bg-1: light-dark(#f3f3f1, #232322);
+  --bg-2: light-dark(#e9e9e6, #2c2c2a);
   --text-1: light-dark(#1a1a18, #ededea);
-  --text-2: light-dark(#5c5c57, #a3a39d);
-  --text-3: light-dark(#676762, #8a8a84);
-  --border-1: light-dark(#e4e4e0, #2a2a28);
-  --border-2: light-dark(#d0d0cb, #3a3a37);
-  /* Form controls need 3:1 against the page to be perceivable; panel borders do not. */
-  --border-control: light-dark(#8f8f89, #5e5e5a);
+  /* Light text-2 sits well above text-3 so the two greys read as two levels; text-3 is the lightest
+     grey that keeps 4.5:1 on bg-base, bg-0, bg-1, bg-2 and both accent tints (the floor is bg-2 in
+     light, the hovered accent tint in dark). */
+  --text-2: light-dark(#4a4a46, #b1b1ab);
+  --text-3: light-dark(#696964, #97978f);
+  --border-1: light-dark(#e4e4e0, #2b2b29);
+  --border-2: light-dark(#d0d0cb, #3b3b38);
+  /* Controls need 3:1 on bg-0, bg-1 (Settings panels, row hover), bg-2 and the ticked-row tint. */
+  --border-control: light-dark(#84847e, #76766f);
   --accent: light-dark(#0a66d8, #6aa8ff);
   --on-accent: light-dark(#ffffff, #0b1626);
   --safe: var(--accent);
   --review: light-dark(#946000, #f0b429);
+  /* Bars, dots and glyphs only need 3:1, so they get a brighter amber; text keeps --review for 4.5:1. */
+  --review-fill: light-dark(#b97f00, #f0b429);
+  --seg-other: light-dark(#bdbdb7, #4a4a47);
   --keep: var(--text-3);
   --danger: light-dark(#b4144a, #ff7b63);
+  --on-danger: light-dark(#ffffff, #1a0905);
+  /* Dark needs a stronger mix for hover and selection to differ in luminance; 14% is the most that
+     keeps text-3 at 4.5:1. */
+  --tint-accent: light-dark(color-mix(in srgb, var(--accent) 6%, var(--bg-0)), color-mix(in srgb, var(--accent) 12%, var(--bg-0)));
+  --tint-accent-hover: light-dark(color-mix(in srgb, var(--accent) 10%, var(--bg-0)), color-mix(in srgb, var(--accent) 14%, var(--bg-0)));
+  --tint-danger: color-mix(in srgb, var(--danger) 9%, var(--bg-0));
+  --shadow-color: light-dark(rgb(0 0 0 / 0.06), rgb(0 0 0 / 0.45));
+  --shadow-1: 0 1px 2px var(--shadow-color);
+  --hl-color: light-dark(rgb(255 255 255 / 0.7), rgb(255 255 255 / 0.05));
 
   --font-sans: 'Geist Variable', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
   --font-mono: 'Geist Mono Variable', 'Cascadia Mono', Consolas, monospace;
@@ -25,7 +42,11 @@
   --r-control: 6px;
   --r-panel: 10px;
   --row: 32px;
+  --row-lg: 44px;
   --ease: cubic-bezier(0.2, 0, 0, 1);
+  --dur-1: 120ms;
+  --dur-2: 200ms;
+  --dur-3: 320ms;
 }
 
 *,
@@ -42,7 +63,7 @@ body,
 }
 
 body {
-  background: var(--bg-0);
+  background: var(--bg-base);
   color: var(--text-1);
   font: 400 13px/20px var(--font-sans);
   font-variant-numeric: tabular-nums;
@@ -67,6 +88,19 @@ select {
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
+}
+
+/* A ring touching an accent fill fuses with it, so filled controls (the switch included) get a gap. */
+input[type='checkbox']:focus-visible,
+.btn.primary:focus-visible {
+  outline-offset: 2px;
+}
+
+/* On a bordered field the ring covers the border instead of doubling it with a gap. */
+input[type='number']:focus-visible,
+input[type='password']:focus-visible,
+select:focus-visible {
+  outline-offset: -1px;
 }
 
 .mono {
@@ -94,11 +128,24 @@ select {
   font-weight: 550;
   white-space: nowrap;
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  box-shadow: inset 0 1px 0 var(--hl-color), var(--shadow-1);
   cursor: pointer;
-  transition: background 120ms var(--ease);
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease), filter var(--dur-1) var(--ease),
+    border-color var(--dur-1) var(--ease);
 }
 
-.btn:disabled {
+.btn svg {
+  flex: none;
+}
+
+/* aria-disabled keeps focus where Chromium would drop it to the body on `disabled`; pointer-events
+   also kills its hover, and the handlers guard keyboard activation. */
+.btn:disabled,
+.btn[aria-disabled='true'] {
   opacity: 0.5;
   pointer-events: none;
 }
@@ -107,20 +154,40 @@ select {
   background: var(--bg-2);
 }
 
+.btn:active {
+  box-shadow: none;
+}
+
 .btn.primary {
   background: var(--accent);
   border-color: transparent;
   color: var(--on-accent);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.18), var(--shadow-1);
 }
 
 .btn.primary:hover {
   filter: brightness(1.08);
 }
 
+.btn.primary:active {
+  filter: brightness(0.94);
+}
+
+/* A faded accent still reads as the main action; neutral grey reads as unavailable. */
+.btn.primary:disabled,
+.btn.primary[aria-disabled='true'] {
+  background: var(--bg-2);
+  color: var(--text-3);
+  box-shadow: none;
+  filter: none;
+  opacity: 1;
+}
+
 .btn.quiet {
   border-color: transparent;
   background: transparent;
   color: var(--text-2);
+  box-shadow: none;
 }
 
 .btn.quiet:hover {
@@ -128,14 +195,123 @@ select {
   color: var(--text-1);
 }
 
-/* Irreversible: set apart from the buttons beside it before it is armed. */
+/* Ahead of the armed rule, which ties with it: pressing an armed delete must keep it red. */
+.btn.quiet:active {
+  background: color-mix(in srgb, var(--text-1) 10%, var(--bg-0));
+}
+
+/* Irreversible: set apart from the buttons beside it before it is armed. Must follow .btn.quiet. */
 .btn.danger {
   color: var(--danger);
+}
+
+/* A quiet one stays quiet at rest, so a column of them does not outweigh the page: the icon keeps
+   the warning and the label turns red once pointed at. Armed is left out, it keeps its solid red.
+   The rest rules stay at .btn.quiet weight (hence :where) so the busy rules below can still hide them;
+   the hover and focus ones skip a busy button, whose focus stays on it while the spinner shows. */
+.btn.quiet.danger {
+  color: var(--text-2);
+}
+
+.btn.quiet.danger:where(:not(.armed)) svg {
+  color: var(--danger);
+}
+
+.btn.quiet.danger:not(.armed, [aria-busy='true']):hover {
+  background: var(--tint-danger);
+  color: var(--danger);
+}
+
+.btn.quiet.danger:not(.armed, [aria-busy='true']):focus-visible {
+  color: var(--danger);
+}
+
+/* Solid red only once one more click deletes. */
+.btn.danger.armed,
+.btn.danger.armed:hover {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: var(--on-danger);
+  box-shadow: none;
 }
 
 /* Pulls a quiet button's label, not its hover box, onto the content edge. */
 .btn.quiet.edge {
   margin-right: -10px;
+}
+
+/* Busy rules tie with the disabled and danger rules above on specificity, so they must follow them.
+   Both labels share one cell, so a button is as wide as its longer label from the start. */
+.swap {
+  display: inline-grid;
+  align-items: center;
+}
+
+.swap > span {
+  grid-area: 1 / 1;
+}
+
+.swap > .off {
+  visibility: hidden;
+}
+
+/* A quiet button has no box at rest: its short label sits by the icon instead of centred in the cell. */
+.btn.quiet .swap {
+  justify-items: start;
+}
+
+.btn[aria-busy='true'] {
+  position: relative;
+  opacity: 1;
+}
+
+.btn[aria-busy='true']:not(.spin-icon) {
+  color: transparent;
+}
+
+.btn.danger[aria-busy='true'] svg {
+  color: transparent;
+}
+
+.btn[aria-busy='true']:not(.spin-icon)::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 12px;
+  height: 12px;
+  margin: auto;
+  border: 1.5px solid var(--text-2);
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: spin 700ms linear infinite;
+}
+
+/* Busy is not unavailable: the main action keeps its accent while it works. */
+.btn.primary[aria-busy='true'] {
+  background: var(--accent);
+  color: transparent;
+  filter: none;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.18), var(--shadow-1);
+}
+
+.btn.primary[aria-busy='true']::after {
+  border-color: var(--on-accent);
+  border-top-color: transparent;
+}
+
+/* A spin-icon button keeps its label, so the accent one must not lose it with the rule above. */
+.btn.primary.spin-icon[aria-busy='true'] {
+  color: var(--on-accent);
+}
+
+.btn.spin-icon[aria-busy='true'] svg {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
 }
 
 input[type='number'],
@@ -148,19 +324,43 @@ select {
   background: var(--bg-0);
 }
 
+/* The arrows appeared on hover and pushed the value sideways. */
+input[type='number']::-webkit-inner-spin-button,
+input[type='number']::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input[type='number']:hover,
+input[type='password']:hover,
+select:hover {
+  border-color: var(--text-3);
+}
+
+/* After hover, so an invalid value stays flagged under the pointer. */
+input[type='number']:user-invalid {
+  border-color: var(--danger);
+}
+
+/* Chromium's default placeholder grey fails 4.5:1 on the dark background. */
+input::placeholder {
+  color: var(--text-3);
+  opacity: 1;
+}
+
 input[type='checkbox'] {
   appearance: none;
   display: grid;
   place-content: center;
   flex: none;
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   margin: 0;
   border: 1px solid var(--border-control);
   border-radius: 4px;
   background: var(--bg-0);
   cursor: pointer;
-  transition: background 120ms var(--ease);
+  transition: background var(--dur-1) var(--ease);
 }
 
 input[type='checkbox']:checked {
@@ -170,8 +370,8 @@ input[type='checkbox']:checked {
 
 input[type='checkbox']:checked::after {
   content: '';
-  width: 4px;
-  height: 8px;
+  width: 5px;
+  height: 9px;
   margin-top: -2px;
   border: solid var(--on-accent);
   border-width: 0 1.5px 1.5px 0;
@@ -180,6 +380,46 @@ input[type='checkbox']:checked::after {
 
 input[type='checkbox']:disabled {
   opacity: 0.45;
+  cursor: default;
+}
+
+/* Must follow the checkbox rules: its ::after ties with the tick on specificity. */
+input[type='checkbox'][role='switch'] {
+  position: relative;
+  display: block;
+  width: 40px;
+  height: 20px;
+  border-radius: 10px;
+  transition: background var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease);
+}
+
+input[type='checkbox'][role='switch']::after,
+input[type='checkbox'][role='switch']:checked::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 12px;
+  height: 12px;
+  margin: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--text-2);
+  transform: none;
+  transition: transform var(--dur-2) var(--ease);
+}
+
+input[type='checkbox'][role='switch']:checked::after {
+  background: var(--on-accent);
+  transform: translateX(20px);
+}
+
+input[type='checkbox'][role='switch']:not(:disabled):hover::after {
+  transform: scale(1.17);
+}
+
+input[type='checkbox'][role='switch']:checked:not(:disabled):hover::after {
+  transform: translateX(20px) scale(1.17);
 }
 
 /* Loading text only shows once a request is slow, so cached answers do not flash it. */
@@ -198,8 +438,211 @@ input[type='checkbox']:disabled {
   border-top: 1px solid var(--border-1);
 }
 
+/* The one hover style, for interactive rows only. The negative margin keeps text on the content
+   edge while the hover box reaches past it. The top rule is a pseudo-element inset back to that
+   edge: a border would span the hover box, and its rounded corners would curl the rule's ends.
+   Screens hide a rule with `::before { opacity: 0 }`; a hovered row hides the rules above and below it. */
+.hover-row {
+  position: relative;
+  margin-inline: -8px;
+  padding-inline: 8px;
+  border-top: 0;
+  border-radius: var(--r-control);
+  transition: background var(--dur-1) var(--ease);
+}
+
+.hover-row::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 8px;
+  right: 8px;
+  height: 1px;
+  background: var(--border-1);
+  pointer-events: none;
+  transition: opacity var(--dur-1) var(--ease);
+}
+
+/* Dark bg-1 is barely above bg-0, so the dark hover is lifted a little further. */
+.hover-row:hover {
+  background: light-dark(var(--bg-1), color-mix(in srgb, var(--text-1) 4%, var(--bg-1)));
+}
+
+.hover-row:active {
+  background: var(--bg-2);
+}
+
+.hover-row:hover::before,
+.hover-row:hover + .hover-row::before {
+  opacity: 0;
+}
+
+/* A footer pinned over scrolling content fades the rows passing under it, so a cut-off row reads as
+   more to scroll rather than the end of the panel. The fade stops 1px short of the footer so its
+   opaque end leaves the footer's top border visible. The footer itself is sticky or relative. */
+.sticky-foot::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 1px);
+  height: 24px;
+  background: linear-gradient(to top, var(--bg-0), transparent);
+  pointer-events: none;
+}
+
+/* The footer is always in view, so its own controls cancel main's bottom scroll-padding: focusing one
+   would otherwise scroll the list by up to 354px. Must match the scroll-padding in App.svelte. */
+.sticky-foot * {
+  scroll-margin-block-end: -112px;
+}
+
+.page-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.page-head h1 {
+  font: 600 20px/28px var(--font-sans);
+  letter-spacing: -0.02em;
+}
+
+.page-head .sub {
+  margin-top: 2px;
+  max-width: 640px;
+  color: var(--text-2);
+  /* Pretty rather than balanced: balance shortens every line of a long paragraph and leaves a gap
+     before what sits beside it. A screen with a one-line sub beside a control sets balance itself. */
+  text-wrap: pretty;
+}
+
+.segmented {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  /* bg-1 is only a shade off bg-0 in dark, so the track there takes bg-2 and the pressed button steps up again. */
+  background: light-dark(var(--bg-1), var(--bg-2));
+  border: 1px solid var(--border-1);
+  border-radius: 8px;
+}
+
+.segmented > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--r-control);
+  background: transparent;
+  color: var(--text-2);
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+}
+
+.segmented > button:hover {
+  color: var(--text-1);
+}
+
+.segmented > button:not([aria-pressed='true']):active {
+  background: color-mix(in srgb, var(--text-1) 10%, var(--bg-0));
+}
+
+/* The inset edge gives the pressed button 3:1 against the track; the fill alone does not. */
+.segmented > button[aria-pressed='true'] {
+  background: light-dark(var(--bg-0), color-mix(in srgb, var(--text-1) 8%, var(--bg-2)));
+  color: var(--text-1);
+  box-shadow: var(--shadow-1), inset 0 0 0 1px var(--border-control);
+}
+
+/* A count as a pill sets the number apart from its label. Tabular digits give same-length counts
+   the same pill width. text-3 keeps 4.5:1 on every pill background below. */
+.count-pill,
+.segmented .count {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--bg-2);
+  color: var(--text-3);
+  font: 500 11px/16px var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The dark track is already bg-2, so an idle pill sinks to bg-1 there; the pressed button is lighter again. */
+.segmented .count {
+  background: light-dark(var(--bg-2), var(--bg-1));
+}
+
+.segmented > button[aria-pressed='true'] .count {
+  background: var(--bg-2);
+}
+
+/* A narrow window gives the filters' width back to the page head's text; the counts are a nicety. */
+@media (max-width: 960px) {
+  .segmented > button {
+    padding: 0 8px;
+  }
+
+  .segmented .count {
+    display: none;
+  }
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Transitions only: `animation: none` here would also cancel the delay that keeps .pending hidden,
+   and busy spinners must keep turning to show work is going on. */
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  *::before,
+  *::after {
     transition: none !important;
+  }
+}
+
+/* Contrast themes strip the backgrounds that draw the switch knob and the pressed segment. */
+@media (forced-colors: active) {
+  input[type='checkbox'][role='switch'] {
+    forced-color-adjust: none;
+    background: Canvas;
+    border-color: CanvasText;
+  }
+
+  input[type='checkbox'][role='switch']::after {
+    background: CanvasText;
+  }
+
+  input[type='checkbox'][role='switch']:checked {
+    background: Highlight;
+    border-color: Highlight;
+  }
+
+  input[type='checkbox'][role='switch']:checked::after {
+    background: HighlightText;
+  }
+
+  input[type='checkbox'][role='switch']:disabled {
+    border-color: GrayText;
+  }
+
+  .segmented > button[aria-pressed='true'] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
   }
 }

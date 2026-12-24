@@ -63,6 +63,10 @@ export function msg(text, english) {
   return shown === text.key ? english : shown;
 }
 
+// An engine sentence with no known key is shown in English, so assistive tech must voice it as English
+// (WCAG 3.1.2). Going through msg covers plural keys too.
+export const enLang = (text) => (msg(text, null) === null ? 'en' : undefined);
+
 // For values the backend sends (status, trigger, action): unknown ones are shown as received.
 export function tr(prefix, value) {
   const key = `${prefix}.${value}`;
