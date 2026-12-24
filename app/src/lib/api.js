@@ -1,4 +1,5 @@
-import { fail } from './errors.svelte.js';
+import { untrack } from 'svelte';
+import { dismiss, fail, failedCommand } from './errors.svelte.js';
 import { mock } from './mock.js';
 
 // Outside the Tauri shell (plain browser preview) the app runs on sample data.
@@ -7,12 +8,15 @@ const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 // Every failure reaches the banner from here, so no screen can forget to report one.
 // It is rethrown so the caller can still leave its loading or busy state.
 async function call(command, args) {
+  // A retry clears its own banner, so the user sees it was heard; it returns only if it fails again.
+  // Untracked: an effect that calls the api must not rerun each time the banner changes.
+  untrack(() => failedCommand() === command && dismiss());
   try {
     if (!inTauri) return await mock(command, args);
     const { invoke } = await import('@tauri-apps/api/core');
     return await invoke(command, args);
   } catch (error) {
-    fail(error);
+    fail(error, command);
     throw error;
   }
 }

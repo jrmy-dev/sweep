@@ -7,7 +7,7 @@
 </script>
 
 <span class="size" title={exact ? undefined : t('size.upperBound')}>
-  {#if !exact}<span class="unit">≤ </span>{/if}{s.value}<span class="unit">&nbsp;{s.unit}</span>
+  {#if !exact}<span class="unit le">≤ </span>{/if}{s.value}<span class="unit">&nbsp;{s.unit}</span>
 </span>
 
 <style>
