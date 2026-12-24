@@ -399,6 +399,19 @@ mod tests {
     }
 
     #[test]
+    fn repository_without_a_commit_is_left_alone() {
+        let fx = Fixture::new("uncommitted");
+        let (config, artifact) = (fx.config(OLD), fx.repo().join("node_modules"));
+        assert_eq!(recheck(&artifact, &config).0, Verdict::Safe);
+
+        // Same files, same ignore rules, but no commit for `git log` to date the activity by.
+        fs::remove_dir_all(fx.repo().join(".git")).unwrap();
+        run(&fx.repo(), &["init", "-q", "-b", "main"]);
+        assert!(scan_repo(&fx.repo(), OLD, &nobody()).is_empty());
+        blocked_by(&artifact, &config, "could not be read");
+    }
+
+    #[test]
     fn recheck_blocks_while_a_session_sits_in_the_repository() {
         let fx = Fixture::new("claimed");
         let (config, artifact) = (fx.config(OLD), fx.repo().join("node_modules"));

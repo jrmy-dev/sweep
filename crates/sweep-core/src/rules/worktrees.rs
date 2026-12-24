@@ -45,16 +45,26 @@ pub fn scan(config: &ScanConfig, liveness: &Liveness) -> Vec<Candidate> {
 
 /// Re-runs every gate on one worktree, right before it is removed: sessions start and files
 /// change between the scan and the action, so the scan's verdict cannot be trusted by then.
-pub fn recheck(repo: &Path, worktree: &Path, config: &ScanConfig) -> (Verdict, String) {
+pub fn recheck(repo: &Path, worktree: &Path, config: &ScanConfig) -> (Verdict, String, Text) {
     let target = normalize(worktree);
     let Some(wt) = linked_worktrees(repo).into_iter().find(|wt| normalize(&wt.path) == target) else {
-        return (Verdict::Review, "No longer a linked worktree of this repository".into());
+        return (Verdict::Keep, "No longer a linked worktree of this repository".into(), Text::new("reason.wt_not_linked"));
     };
-    match verdict(repo, &wt, &Liveness::capture(&config.home), config.worktree_min_age) {
-        // Reported as `keep` here so that no approval given at scan time can cover it.
-        (_, reason, Some(_)) => (Verdict::Keep, reason),
-        (verdict, reason, None) => (verdict, reason),
+    let Judgement { verdict, reason: (reason, text), by_hand } =
+        judge(repo, &wt, &Liveness::capture(&config.home), config.worktree_min_age);
+    // Reported as `keep` so that no approval given at scan time can cover it: a removal sweep must
+    // never run itself, or a `review` that only means a gate could not run. An approval covers the
+    // by-design reasons the user could see and accept, nothing else.
+    if by_hand.is_some() || (verdict == Verdict::Review && !approvable(&text)) {
+        return (Verdict::Keep, reason, text);
     }
+    (verdict, reason, text)
+}
+
+/// The `review` reasons an approval covers: the by-design ones the user can see and accept.
+/// Any other `review` means a gate could not run, which no approval covers.
+fn approvable(reason: &Text) -> bool {
+    matches!(reason.key.as_str(), "reason.wt_not_agent" | "reason.wt_recent")
 }
 
 /// The linked worktree holding `dir`, assessed as a scan would, when it belongs to a repository
@@ -104,6 +114,16 @@ fn parse_worktree_list(porcelain: &str) -> Vec<Worktree> {
 fn assess(repo: &Path, wt: Worktree, liveness: &Liveness, min_age: Duration) -> Candidate {
     let Judgement { verdict, reason, by_hand } = judge(repo, &wt, liveness, min_age);
     let (action, hint_text) = match by_hand {
+        // The recheck would refuse an approval anyway: offering one would only lead to a skip.
+        None if verdict == Verdict::Review && !approvable(&reason.1) => {
+            let path = wt.path.display();
+            (
+                Action::Manual {
+                    hint: format!("Scan again once the check can run, or remove it by hand: `git worktree remove \"{path}\"`"),
+                },
+                Some(Text::new("hint.wt_retry").with("path", path)),
+            )
+        }
         None => (Action::GitWorktreeRemove { repo: repo.to_path_buf() }, None),
         Some((hint, text)) => (Action::Manual { hint }, Some(text)),
     };
@@ -129,6 +149,7 @@ fn assess(repo: &Path, wt: Worktree, liveness: &Liveness, min_age: Duration) -> 
 /// The last element is set when sweep must never remove the worktree itself, approved or not:
 /// `git worktree remove` deletes ignored files, and those have no other copy and no undo.
 /// It says what the user has to look at before removing the worktree by hand.
+#[cfg(test)]
 fn verdict(repo: &Path, wt: &Worktree, liveness: &Liveness, min_age: Duration) -> (Verdict, String, Option<String>) {
     let Judgement { verdict, reason, by_hand } = judge(repo, wt, liveness, min_age);
     (verdict, reason.0, by_hand.map(|(hint, _)| hint))
@@ -145,8 +166,12 @@ struct Judgement {
 
 fn judge(repo: &Path, wt: &Worktree, liveness: &Liveness, min_age: Duration) -> Judgement {
     // `all` lists every untracked file instead of one line per directory; `matching` keeps an
-    // ignored directory such as `node_modules/` as a single line despite that.
-    let status = git(&wt.path, &["status", "--porcelain", "--untracked-files=all", "--ignored=matching"]);
+    // ignored directory such as `node_modules/` as a single line despite that. Without
+    // `quotePath=false`, a name like `données.db` comes back octal-escaped and matches no file.
+    let status = git(
+        &wt.path,
+        &["-c", "core.quotePath=false", "status", "--porcelain", "--untracked-files=all", "--ignored=matching"],
+    );
     let (ignored, dirty): (Vec<&str>, Vec<&str>) =
         status.iter().flat_map(|s| s.lines()).filter(|l| !l.is_empty()).partition(|l| l.starts_with("!! "));
     // Ignored files exist nowhere else: a `.env` or a local database is lost for good.
@@ -168,7 +193,7 @@ fn judge(repo: &Path, wt: &Worktree, liveness: &Liveness, min_age: Duration) -> 
         let path = wt.path.display();
         Some((
             format!(
-                "Removing this worktree deletes ignored files that exist nowhere else: {shown}{more}. Save what you need, then run: git worktree remove \"{path}\""
+                "Removing this worktree deletes ignored files that exist nowhere else: {shown}{more}. Save what you need, then run: `git worktree remove \"{path}\"`"
             ),
             text.with("path", path),
         ))
@@ -741,6 +766,77 @@ mod tests {
         assert_eq!(candidate.verdict, Verdict::Keep);
         assert!(candidate.reason.contains("uncommitted"), "{}", candidate.reason);
         assert!(matches!(&candidate.action, Action::Manual { hint } if hint.contains(".env")), "{:?}", candidate.action);
+    }
+
+    #[test]
+    fn ignored_file_with_a_non_ascii_name_is_compared_and_named_as_is() {
+        let fx = Fixture::new("accents");
+        fs::write(fx.repo().join(".gitignore"), ".env\nnode_modules/\n.claude/\ndonnées.db\n").unwrap();
+        fx.commit(&fx.repo(), "ignore data");
+        let wt = fx.agent_worktree();
+        for dir in [fx.repo(), wt.path.clone()] {
+            fs::write(dir.join("données.db"), "rows").unwrap();
+        }
+        let (verdict, reason, by_hand) = verdict(&fx.repo(), &wt, &nobody(), OLD);
+        assert_eq!((verdict, by_hand), (Verdict::Safe, None), "{reason}");
+
+        fs::remove_file(fx.repo().join("données.db")).unwrap();
+        let (verdict, reason, by_hand) = super::verdict(&fx.repo(), &wt, &nobody(), OLD);
+        assert_eq!(verdict, Verdict::Review);
+        assert!(reason.contains("données.db"), "{reason}");
+        assert!(by_hand.is_some_and(|hint| hint.contains("données.db")));
+    }
+
+    #[test]
+    fn locked_worktree_is_keep() {
+        let fx = Fixture::new("locked");
+        fx.agent_worktree();
+        run(&fx.repo(), &["worktree", "lock", ".claude/worktrees/agent"]);
+        let wt = linked_worktrees(&fx.repo()).pop().unwrap();
+        assert!(wt.locked);
+        let judged = judge(&fx.repo(), &wt, &nobody(), OLD);
+        assert_eq!(judged.verdict, Verdict::Keep);
+        assert_eq!(judged.reason.1.key, "reason.wt_locked");
+    }
+
+    #[test]
+    fn unreadable_status_is_review_and_left_to_the_user() {
+        let fx = Fixture::new("nostatus");
+        let wt = fx.agent_worktree();
+        // The git dir is still found; only the index that `git status` reads is broken.
+        let git_dir = git(&wt.path, &["rev-parse", "--absolute-git-dir"]).unwrap();
+        fs::write(Path::new(git_dir.trim()).join("index"), "not an index").unwrap();
+        let judged = judge(&fx.repo(), &wt, &nobody(), OLD);
+        assert_eq!(judged.verdict, Verdict::Review);
+        assert_eq!(judged.reason.1.key, "reason.wt_no_status");
+        assert_eq!(judged.by_hand.map(|(_, text)| text.key).as_deref(), Some("hint.wt_no_status"));
+        let candidate = assess(&fx.repo(), wt, &nobody(), OLD);
+        assert!(matches!(candidate.action, Action::Manual { .. }), "{:?}", candidate.action);
+        assert_eq!(candidate.hint_text.map(|text| text.key).as_deref(), Some("hint.wt_no_status"));
+    }
+
+    #[test]
+    fn only_a_review_an_approval_covers_is_offered_for_approval() {
+        let fx = Fixture::new("approvable");
+        let blind = Liveness { session_cwds: None, process_cwds: Some(Vec::new()) };
+        let candidate = assess(&fx.repo(), fx.agent_worktree(), &blind, OLD);
+        assert_eq!(candidate.reason_text.map(|text| text.key).as_deref(), Some("reason.no_sessions"));
+        assert!(matches!(candidate.action, Action::Manual { .. }), "{:?}", candidate.action);
+        assert_eq!(candidate.hint_text.map(|text| text.key).as_deref(), Some("hint.wt_retry"));
+        let candidate = assess(&fx.repo(), fx.worktree("../feature"), &nobody(), OLD);
+        assert_eq!(candidate.reason_text.map(|text| text.key).as_deref(), Some("reason.wt_not_agent"));
+        assert!(matches!(candidate.action, Action::GitWorktreeRemove { .. }), "{:?}", candidate.action);
+    }
+
+    #[test]
+    fn worktree_whose_git_dir_is_missing_is_never_safe() {
+        let fx = Fixture::new("nogitdir");
+        let wt = fx.agent_worktree();
+        fs::write(wt.path.join(".git"), format!("gitdir: {}", fx.root.join("missing").display())).unwrap();
+        let judged = judge(&fx.repo(), &wt, &nobody(), OLD);
+        assert_eq!(judged.verdict, Verdict::Review);
+        assert_eq!(judged.reason.1.key, "reason.wt_no_git_dir");
+        assert_eq!(judged.by_hand.map(|(_, text)| text.key).as_deref(), Some("hint.wt_no_status"));
     }
 
     #[test]

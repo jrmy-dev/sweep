@@ -154,13 +154,23 @@ fn asked(candidates: &[Candidate]) -> Vec<&Candidate> {
     candidates.iter().filter(|c| c.verdict == Verdict::Review).take(MAX_ITEMS).collect()
 }
 
+/// `scan` makes a label shared by two candidates unique by appending " [<full path>]". Cut at the
+/// first " [", not the last: the path itself may contain one. Cutting too much loses nothing,
+/// since answers come back by id and `parse` restores the full label.
+fn without_path(label: &str) -> &str {
+    match label.find(" [") {
+        Some(at) if label.ends_with(']') => &label[..at],
+        _ => label,
+    }
+}
+
 fn message(items: &[&Candidate], language: &str) -> String {
     let items: Vec<Item> = items
         .iter()
         .enumerate()
         .map(|(id, c)| Item {
             id,
-            label: &c.label,
+            label: without_path(&c.label),
             kind: serde_json::to_value(c.kind).unwrap_or_default(),
             bytes: c.bytes,
             reason: &c.reason,
@@ -293,6 +303,24 @@ mod tests {
         assert!(!text.contains("safe one") && !text.contains("kept"));
         assert!(!text.contains("secret-project") && !text.contains("someone") && !text.contains("Remove it by hand"));
         assert!(text.contains("`fr`"));
+    }
+
+    #[tokio::test]
+    async fn the_path_scan_appends_to_a_shared_label_is_not_sent() {
+        let labels = [
+            r"build (app) [C:\Users\someone\secret-project\build]",
+            "build (app) [C:/Users/someone/other-repo/build]",
+            r"build (app) [C:\Users\someone\odd [copy] folder\build]",
+        ];
+        let candidates: Vec<Candidate> = labels.iter().map(|label| candidate(label, Verdict::Review)).collect();
+        let model = Model::answering(Ok(r#"{"opinions":[{"id":0,"leaning":"unsure","why":"A."},{"id":2,"leaning":"unsure","why":"C."}]}"#));
+        let got = opinions(true, &keys(), &model, &candidates, "en").await.unwrap();
+        let text = &model.sent.lock().unwrap()[0];
+        assert_eq!(text.matches("\"build (app)\"").count(), 3, "{text}");
+        for fragment in ["C:", "Users", "someone", "secret-project", "other-repo", "odd", "copy", "folder"] {
+            assert!(!text.contains(fragment), "{fragment} leaked: {text}");
+        }
+        assert_eq!(got.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), [labels[0], labels[2]]);
     }
 
     #[tokio::test]

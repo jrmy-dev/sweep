@@ -9,6 +9,7 @@ use std::time::Duration;
 use serde::Serialize;
 use sweep_actions::config::Config;
 use sweep_actions::{Entry, Outcome, State, Trigger, cache, journal, quarantine};
+use sweep_core::candidate::Text;
 use sweep_core::processes::Leftover;
 use sweep_core::{ScanConfig, ScanReport, disk, size};
 use tauri::menu::{Menu, MenuItem};
@@ -21,10 +22,38 @@ const TRAY_ID: &str = "sweep";
 static SCAN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static BACKGROUND_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-type CommandResult<T> = Result<T, String>;
+type CommandResult<T> = Result<T, CommandError>;
+
+/// What a command rejects with. `key` lets the window recognise an error without reading the
+/// English `message`, which stays the reference shown when there is no key.
+#[derive(Debug, Serialize)]
+struct CommandError {
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key: Option<&'static str>,
+}
+
+impl From<String> for CommandError {
+    fn from(message: String) -> Self {
+        Self { message, key: None }
+    }
+}
+
+impl From<&str> for CommandError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+impl From<std::io::Error> for CommandError {
+    fn from(error: std::io::Error) -> Self {
+        let key = sweep_actions::is_locked(&error).then_some("error.locked");
+        Self { message: error.to_string(), key }
+    }
+}
 
 fn state() -> CommandResult<State> {
-    State::from_env().ok_or_else(|| "Could not locate the state directory".to_owned())
+    State::from_env().ok_or_else(|| "Could not locate the state directory".into())
 }
 
 fn scan_config(state: &State) -> CommandResult<ScanConfig> {
@@ -33,8 +62,8 @@ fn scan_config(state: &State) -> CommandResult<ScanConfig> {
     Ok(scan)
 }
 
-fn text(error: impl std::fmt::Display) -> String {
-    error.to_string()
+fn text(error: impl std::fmt::Display) -> CommandError {
+    error.to_string().into()
 }
 
 /// Disk walks and cleaners take seconds to minutes; they must never run on the UI thread.
@@ -109,21 +138,25 @@ struct HistoryRow {
     bytes: u64,
     status: &'static str,
     detail: String,
+    /// `detail` in a form the window translates; absent for older lines and for what the OS or a
+    /// tool said in its own words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail_text: Option<Text>,
     path: String,
     /// What is needed to recreate something that cannot be restored, e.g. a worktree's branch and commit.
     note: Option<String>,
 }
 
 fn history_row(entry: Entry) -> Option<HistoryRow> {
-    let (status, detail) = match entry.outcome {
-        Outcome::Pending => ("pending", String::new()),
+    let (status, detail, detail_text) = match entry.outcome {
+        Outcome::Pending => ("pending", String::new(), None),
         // A quarantined item still takes its space, so it must not read as freed.
-        Outcome::Done if entry.quarantined_at.is_some() => ("quarantined", String::new()),
-        Outcome::Done => ("done", String::new()),
-        Outcome::Restored => ("restored", String::new()),
-        Outcome::Purged => ("purged", String::new()),
-        Outcome::Skipped { reason } => ("skipped", reason),
-        Outcome::Failed { error } => ("failed", error),
+        Outcome::Done if entry.quarantined_at.is_some() => ("quarantined", String::new(), None),
+        Outcome::Done => ("done", String::new(), None),
+        Outcome::Restored => ("restored", String::new(), None),
+        Outcome::Purged => ("purged", String::new(), None),
+        Outcome::Skipped { reason, reason_text } => ("skipped", reason, reason_text),
+        Outcome::Failed { error, error_text } => ("failed", error, error_text),
     };
     Some(HistoryRow {
         at_ms: entry.at_ms,
@@ -138,6 +171,7 @@ fn history_row(entry: Entry) -> Option<HistoryRow> {
         bytes: entry.bytes,
         status,
         detail,
+        detail_text,
         path: entry.path.display().to_string(),
         note: entry.note,
     })
@@ -220,7 +254,7 @@ async fn quarantine() -> CommandResult<Vec<QuarantineRun>> {
 
 #[tauri::command]
 async fn leftovers() -> CommandResult<Vec<Leftover>> {
-    blocking(|| sweep_core::processes::leftovers().ok_or_else(|| "Could not read the process table".to_owned())).await
+    blocking(|| sweep_core::processes::leftovers().ok_or_else(|| "Could not read the process table".into())).await
 }
 
 #[tauri::command]
@@ -269,12 +303,12 @@ async fn clean(safe: Vec<String>, approve: Vec<String>) -> CommandResult<CleanSu
         let state = state()?;
         let scan = scan_config(&state)?;
         // Taken before the scan so a conflict with another run fails at once, not minutes later.
-        let mut lock = state.lock().map_err(text)?;
+        let mut lock = state.lock()?;
         // Always a fresh scan: acting on a cached report could remove something that changed since.
         let report = sweep_core::scan(&scan);
         let (run_id, entries) = {
             let plan = selection(&report.candidates, &safe, &approve);
-            sweep_actions::apply_with_lock(&mut lock, &state, &scan, &plan, Trigger::Manual, &approve).map_err(text)?
+            sweep_actions::apply_with_lock(&mut lock, &state, &scan, &plan, Trigger::Manual, &approve)?
         };
         let count = |wanted: fn(&Outcome) -> bool| entries.iter().filter(|e| wanted(&e.outcome)).count();
         let bytes = |quarantined: bool| {
@@ -309,7 +343,9 @@ struct RestoreSummary {
 #[tauri::command]
 async fn restore(run_id: String) -> CommandResult<RestoreSummary> {
     blocking(move || {
-        let entries = quarantine::restore(&state()?, &run_id).map_err(text)?;
+        // Waits for a scan or a clean of this app instead of failing on the lock it holds itself.
+        let _running = SCAN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let entries = quarantine::restore(&state()?, &run_id)?;
         let restored = entries.iter().filter(|e| e.outcome == Outcome::Restored).count();
         Ok(RestoreSummary { restored, skipped: entries.len() - restored })
     })
@@ -325,10 +361,10 @@ struct PurgeSummary {
 /// A run that could not be deleted, or only in part, is an error: it must not read as space freed.
 fn purge_summary(entries: &[Entry]) -> CommandResult<PurgeSummary> {
     if let Some(error) = entries.iter().find_map(|e| match &e.outcome {
-        Outcome::Failed { error } => Some(error),
+        Outcome::Failed { error, .. } => Some(error),
         _ => None,
     }) {
-        return Err(format!("The run could not be deleted: {error}"));
+        return Err(format!("The run could not be deleted: {error}").into());
     }
     Ok(PurgeSummary { purged: entries.len(), freed_bytes: entries.iter().map(|e| e.bytes).sum() })
 }
@@ -338,9 +374,26 @@ async fn purge_run(run_id: String) -> CommandResult<PurgeSummary> {
     blocking(move || {
         // Waits for a scan or a clean of this app instead of failing on the lock it holds itself.
         let _running = SCAN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        purge_summary(&quarantine::purge_run(&state()?, &run_id, Trigger::Manual).map_err(text)?)
+        purge_summary(&quarantine::purge_run(&state()?, &run_id, Trigger::Manual)?)
     })
     .await
+}
+
+/// A lock conflict means the user's own CLI or app run holds the state; the next pass retries,
+/// so reporting it as a failure would cry wolf. It proves nothing about an earlier failure either,
+/// so that one stays until a pass actually completes or fails differently.
+fn background_error(previous: Option<String>, pass: &CommandResult<u64>) -> Option<String> {
+    match pass {
+        Ok(_) => None,
+        Err(e) if e.key == Some("error.locked") => previous,
+        Err(e) => Some(e.message.clone()),
+    }
+}
+
+/// A failed pass still waits the interval the user chose; 30 minutes only stands in when the
+/// settings themselves cannot be read.
+fn wait_minutes(pass: CommandResult<u64>, configured: impl FnOnce() -> CommandResult<u64>) -> u64 {
+    pass.or_else(|_| configured()).unwrap_or(30).max(5)
 }
 
 /// The daemon lives in the tray app rather than in a scheduled console program, so nothing
@@ -353,12 +406,15 @@ fn background_loop(app: AppHandle) {
             let settings = Config::load(&state).map_err(text)?;
             let scan = scan_config(&state)?;
             let _running = SCAN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            sweep_actions::daemon::tick(&state, &scan, &settings).map_err(text)?;
+            sweep_actions::daemon::tick(&state, &scan, &settings)?;
             Ok(settings.scan_interval_minutes)
         })
-        .unwrap_or_else(|_| Err("The background pass stopped unexpectedly".to_owned()));
-        *BACKGROUND_ERROR.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = pass.as_ref().err().cloned();
-        let minutes = pass.unwrap_or(30);
+        .unwrap_or_else(|_| Err("The background pass stopped unexpectedly".into()));
+        {
+            let mut error = BACKGROUND_ERROR.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            *error = background_error(error.take(), &pass);
+        }
+        let minutes = wait_minutes(pass, || Ok(Config::load(&state()?).map_err(text)?.scan_interval_minutes));
         // The tray tooltip is the low-space alert: visible without opening a window.
         if let (Some(tray), Ok(status)) = (app.tray_by_id(TRAY_ID), read_status()) {
             let free_gb = status.free_bytes / GB;
@@ -366,7 +422,7 @@ fn background_loop(app: AppHandle) {
                 if status.low_space_alert { format!("Sweep: low disk space, {free_gb} GB free") } else { format!("Sweep: {free_gb} GB free") };
             let _ = tray.set_tooltip(Some(tooltip));
         }
-        std::thread::sleep(Duration::from_secs(minutes.max(5) * 60));
+        std::thread::sleep(Duration::from_secs(minutes * 60));
     }
 }
 
@@ -398,7 +454,13 @@ async fn set_autostart(enabled: bool) -> CommandResult<bool> {
         } else {
             reg(&["delete", RUN_KEY, "/v", RUN_VALUE, "/f"])?;
         }
-        reg(&["query", RUN_KEY, "/v", RUN_VALUE])
+        // Judged by the state reached rather than the write's exit code: deleting an entry that
+        // is already gone fails, yet leaves exactly what was asked.
+        let present = reg(&["query", RUN_KEY, "/v", RUN_VALUE])?;
+        if present != enabled {
+            return Err("Could not update the Start with Windows entry".into());
+        }
+        Ok(present)
     })
     .await
 }
@@ -413,14 +475,14 @@ async fn ai_key_saved() -> CommandResult<bool> {
 async fn set_ai_key(key: String) -> CommandResult<()> {
     let key = key.trim().to_owned();
     if key.is_empty() {
-        return Err("Paste a Claude API key first".to_owned());
+        return Err("Paste a Claude API key first".into());
     }
-    blocking(move || ai::KeyStore::set(&ai::CredentialManager, &key)).await
+    blocking(move || Ok(ai::KeyStore::set(&ai::CredentialManager, &key)?)).await
 }
 
 #[tauri::command]
 async fn clear_ai_key() -> CommandResult<()> {
-    blocking(|| ai::KeyStore::clear(&ai::CredentialManager)).await
+    blocking(|| Ok(ai::KeyStore::clear(&ai::CredentialManager)?)).await
 }
 
 /// Asks about the last saved report: the one the candidates screen shows.
@@ -432,7 +494,7 @@ async fn ai_opinions(language: String) -> CommandResult<Vec<ai::Opinion>> {
         Ok((enabled, cache::load(&state).ok_or("Scan first: there is no report to ask about")?))
     })
     .await?;
-    ai::opinions(enabled, &ai::CredentialManager, &ai::Claude, &report.candidates, &language).await
+    Ok(ai::opinions(enabled, &ai::CredentialManager, &ai::Claude, &report.candidates, &language).await?)
 }
 
 fn open_window(app: &AppHandle) {
@@ -444,6 +506,8 @@ fn open_window(app: &AppHandle) {
         .title("Sweep")
         .inner_size(1100.0, 720.0)
         .min_inner_size(900.0, 560.0)
+        // Zooming in is the only way to reach the narrow layout above the 900px minimum width.
+        .zoom_hotkeys_enabled(true)
         .build();
 }
 
@@ -494,10 +558,11 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use sweep_actions::{Entry, Outcome, Trigger};
+    use sweep_actions::{Entry, Outcome, State, Trigger};
+    use sweep_core::candidate::Text;
     use sweep_core::{Action, Candidate, Kind, Verdict};
 
-    use super::{history_row, purge_summary, selection};
+    use super::{CommandError, background_error, history_row, purge_summary, selection, wait_minutes};
 
     fn candidate(label: &str, verdict: Verdict) -> Candidate {
         Candidate {
@@ -564,7 +629,55 @@ mod tests {
     fn a_run_that_was_not_fully_deleted_is_an_error() {
         let summary = purge_summary(&[entry("purge", Outcome::Purged, None)]).unwrap();
         assert_eq!((summary.purged, summary.freed_bytes), (1, 10));
-        let failed = purge_summary(&[entry("purge", Outcome::Failed { error: "in use".into() }, None)]).unwrap_err();
-        assert!(failed.contains("in use"), "{failed}");
+        let in_use = Outcome::Failed { error: "in use".into(), error_text: None };
+        let failed = purge_summary(&[entry("purge", in_use, None)]).unwrap_err();
+        assert!(failed.message.contains("in use") && failed.key.is_none(), "{failed:?}");
+    }
+
+    #[test]
+    fn a_skip_reaches_the_window_with_its_translatable_form() {
+        let text = Text::new("journal.tool_running").with("tool", "uv");
+        let skipped = Outcome::Skipped { reason: "uv is running".into(), reason_text: Some(text.clone()) };
+        let row = history_row(entry("run_tool_cleaner", skipped, None)).unwrap();
+        assert_eq!((row.status, row.detail.as_str(), row.detail_text), ("skipped", "uv is running", Some(text)));
+        // A line written before texts existed still shows its English.
+        let older = Outcome::Failed { error: "exit code: 2".into(), error_text: None };
+        let json = serde_json::to_value(history_row(entry("run_tool_cleaner", older, None)).unwrap()).unwrap();
+        assert!(json.get("detail_text").is_none() && json["detail"] == "exit code: 2", "{json}");
+    }
+
+    #[test]
+    fn a_lock_conflict_is_told_apart_by_its_key_not_its_words() {
+        let root = std::env::temp_dir().join(format!("sweep-app-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let state = State { root: root.clone() };
+        let held = state.lock().unwrap();
+        let message = format!("another sweep instance is running (lock held on {}); try again when it is done", root.join("sweep.lock").display());
+        let conflict = CommandError::from(state.lock().err().unwrap());
+        assert_eq!(serde_json::to_value(conflict).unwrap(), serde_json::json!({ "message": message, "key": "error.locked" }));
+        drop(held);
+        // The same words from anything else carry no key.
+        let lookalike = CommandError::from(std::io::Error::new(std::io::ErrorKind::WouldBlock, message.clone()));
+        assert_eq!(serde_json::to_value(lookalike).unwrap(), serde_json::json!({ "message": message }));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_background_pass_blocked_by_a_lock_keeps_the_previous_error() {
+        let locked = || Err(CommandError { message: "another sweep instance is running".into(), key: Some("error.locked") });
+        let previous = Some("disk unreadable".to_owned());
+        assert_eq!(background_error(previous.clone(), &locked()), previous);
+        assert_eq!(background_error(None, &locked()), None);
+        assert_eq!(background_error(previous.clone(), &Err("journal full".into())), Some("journal full".to_owned()));
+        assert_eq!(background_error(None, &Err("disk unreadable".into())), previous);
+        assert_eq!(background_error(previous, &Ok(30)), None);
+    }
+
+    #[test]
+    fn a_failed_pass_waits_the_configured_interval() {
+        assert_eq!(wait_minutes(Ok(60), || panic!("a pass that ran already knows its interval")), 60);
+        assert_eq!(wait_minutes(Err("locked".into()), || Ok(120)), 120);
+        assert_eq!(wait_minutes(Err("locked".into()), || Err("settings unreadable".into())), 30);
+        assert_eq!(wait_minutes(Ok(1), || Ok(1)), 5);
     }
 }

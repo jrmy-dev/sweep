@@ -3,6 +3,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use sweep_core::candidate::Text;
 
 use crate::State;
 
@@ -23,10 +24,61 @@ pub enum Outcome {
     /// result for the same path means the process died in between.
     Pending,
     Done,
-    Skipped { reason: String },
-    Failed { error: String },
+    /// `reason` and `error` stay the reference the CLI and older versions read; the texts are
+    /// their translatable form, absent from lines written before they existed and from what the
+    /// OS or a tool said in its own words.
+    Skipped {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason_text: Option<Text>,
+    },
+    Failed {
+        error: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error_text: Option<Text>,
+    },
     Restored,
     Purged,
+}
+
+impl Outcome {
+    /// Equal on the English alone: a result journaled before texts existed is the same result
+    /// as one journaled now, which matters when a repeated skip must not be written again.
+    pub fn same_result(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Skipped { reason: a, .. }, Self::Skipped { reason: b, .. }) => a == b,
+            (Self::Failed { error: a, .. }, Self::Failed { error: b, .. }) => a == b,
+            _ => self == other,
+        }
+    }
+
+    pub(crate) fn failed(error: &io::Error) -> Self {
+        Self::Failed { error: error.to_string(), error_text: io_text(error) }
+    }
+}
+
+/// The OS words its errors in the system language: only the ones a user commonly meets get a key.
+fn io_text(error: &io::Error) -> Option<Text> {
+    // ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION, which std files under no kind of its own.
+    if cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)) {
+        return Some(Text::new("journal.in_use"));
+    }
+    match error.kind() {
+        io::ErrorKind::PermissionDenied => Some(Text::new("journal.access_denied")),
+        io::ErrorKind::CrossesDevices => Some(Text::new("journal.other_volume")),
+        _ => None,
+    }
+}
+
+/// `key` for a sentence that wraps another one: `reason` holds the inner English and, when the
+/// inner sentence has a translatable form, `reason_key` names it and its params sit alongside.
+pub(crate) fn wrapping(key: &str, reason: &str, inner: Option<&Text>) -> Text {
+    let mut text = Text::new(key);
+    if let Some(inner) = inner {
+        text.params = inner.params.clone();
+        text = text.with("reason_key", &inner.key);
+    }
+    text.with("reason", reason)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -114,5 +166,49 @@ mod tests {
         // Only the torn line got a newline added: intact lines are not followed by blank ones.
         assert_eq!(fs::read(state.journal_path()).unwrap().iter().filter(|b| **b == b'\n').count(), 4);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_line_written_before_texts_existed_still_parses() {
+        let line = r#"{"at_ms":1,"run_id":"1","trigger":"daemon","label":"uv cache","path":"p","action":"run_tool_cleaner","bytes":0,"outcome":{"status":"skipped","reason":"uv is running"},"quarantined_at":null}"#;
+        let entry: Entry = serde_json::from_str(line).unwrap();
+        assert_eq!(entry.outcome, Outcome::Skipped { reason: "uv is running".into(), reason_text: None });
+        // Written back unchanged, so an older version reading a newer journal sees what it knows.
+        assert!(!serde_json::to_string(&entry).unwrap().contains("reason_text"));
+    }
+
+    #[test]
+    fn a_text_round_trips_and_older_lines_still_match_on_the_english() {
+        let text = Text::new("journal.exit_code").with("code", 2);
+        let failed = Outcome::Failed { error: "exit code: 2".into(), error_text: Some(text) };
+        let json = serde_json::to_string(&failed).unwrap();
+        assert_eq!(json, r#"{"status":"failed","error":"exit code: 2","error_text":{"key":"journal.exit_code","params":{"code":"2"}}}"#);
+        assert_eq!(serde_json::from_str::<Outcome>(&json).unwrap(), failed);
+
+        let older = Outcome::Failed { error: "exit code: 2".into(), error_text: None };
+        assert!(failed.same_result(&older) && failed != older);
+        assert!(!failed.same_result(&Outcome::Skipped { reason: "exit code: 2".into(), reason_text: None }));
+    }
+
+    #[test]
+    fn a_wrapping_text_carries_the_inner_key_and_params() {
+        let inner = Text::new("reason.wt_dirty").with("count", 3).with("reason", "clobbered");
+        let text = wrapping("journal.no_longer_safe", "3 uncommitted or untracked file(s)", Some(&inner));
+        let params: Vec<(&str, &str)> = text.params.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(params, [("count", "3"), ("reason", "3 uncommitted or untracked file(s)"), ("reason_key", "reason.wt_dirty")]);
+        assert_eq!(wrapping("journal.not_safe", "x", None).params.len(), 1);
+    }
+
+    #[test]
+    fn common_os_errors_get_a_key_and_the_rest_keep_their_own_words() {
+        let key = |error: io::Error| io_text(&error).map(|text| text.key);
+        assert_eq!(key(io::Error::from(io::ErrorKind::PermissionDenied)).as_deref(), Some("journal.access_denied"));
+        assert_eq!(key(io::Error::from(io::ErrorKind::CrossesDevices)).as_deref(), Some("journal.other_volume"));
+        assert_eq!(key(io::Error::other("anything else")), None);
+        if cfg!(windows) {
+            assert_eq!(key(io::Error::from_raw_os_error(32)).as_deref(), Some("journal.in_use"));
+            assert_eq!(key(io::Error::from_raw_os_error(5)).as_deref(), Some("journal.access_denied"));
+            assert_eq!(key(io::Error::from_raw_os_error(17)).as_deref(), Some("journal.other_volume"));
+        }
     }
 }
