@@ -38,7 +38,69 @@ pub(crate) fn resolve(program: &str, path: &OsStr, pathext: &str) -> Option<Path
     std::env::split_paths(path)
         // An empty or relative entry means "relative to the current directory".
         .filter(|dir| dir.is_absolute())
-        .find_map(|dir| names.iter().map(|name| dir.join(name)).find(|candidate| candidate.is_file()))
+        .find_map(|dir| names.iter().map(|name| dir.join(name)).find(|candidate| is_launchable(candidate)))
+}
+
+/// Windows goes by the extension, checked above. Elsewhere a file without an execute bit, such as
+/// a man page or a completion script sharing the tool's name, would only fail to start.
+#[cfg(unix)]
+fn is_launchable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata().is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_launchable(path: &Path) -> bool {
+    path.is_file()
+}
+
+/// Folders that package managers install tools into, by OS. An app started from the Finder, the
+/// login items or a desktop menu inherits a bare system PATH, so without them every cleaner would
+/// be journaled as not found. No login shell is asked instead: that would run the user's rc files.
+fn tool_folders(os: &str, home: &Path) -> Vec<PathBuf> {
+    let at = |path: &str| PathBuf::from(path);
+    match os {
+        "windows" => Vec::new(),
+        "macos" => vec![
+            at("/opt/homebrew/bin"),
+            at("/usr/local/bin"),
+            home.join(".local/bin"),
+            home.join(".cargo/bin"),
+            home.join(".bun/bin"),
+            home.join("Library/pnpm"),
+            home.join(".volta/bin"),
+        ],
+        _ => vec![
+            at("/usr/local/bin"),
+            home.join(".local/bin"),
+            home.join(".cargo/bin"),
+            home.join(".bun/bin"),
+            home.join(".local/share/pnpm"),
+            home.join(".volta/bin"),
+            at("/snap/bin"),
+        ],
+    }
+}
+
+/// The PATH sweep was started with, followed by the folders of `tool_folders` that exist and are
+/// not on it yet. The startup PATH keeps priority: it is what the user chose.
+pub(crate) fn search_path(os: &str, startup: Option<OsString>, home: &Path) -> Option<OsString> {
+    search_path_with(os, startup, home, |dir| dir.is_dir())
+}
+
+fn search_path_with(os: &str, startup: Option<OsString>, home: &Path, exists: impl Fn(&Path) -> bool) -> Option<OsString> {
+    let mut dirs: Vec<PathBuf> = startup.as_deref().map(|path| std::env::split_paths(path).collect()).unwrap_or_default();
+    let before = dirs.len();
+    for dir in tool_folders(os, home) {
+        if !dirs.contains(&dir) && exists(&dir) {
+            dirs.push(dir);
+        }
+    }
+    if dirs.len() == before {
+        return startup;
+    }
+    // A folder whose name holds the separator cannot be joined; the startup PATH still works.
+    std::env::join_paths(dirs).ok().or(startup)
 }
 
 /// Whether a process of `program` exists right now: pruning a cache under a running install
@@ -54,9 +116,15 @@ pub(crate) fn is_running(program: &str) -> Option<bool> {
     if system.processes().is_empty() {
         return None;
     }
-    // Our own command line may name the tool (`sweep clean --approve "uv cache"`).
+    // Our own command line may name the tool (`sweep clean --approve "uv cache"`), and Linux lists
+    // each of our threads as a process of its own carrying that same command line.
     let own = std::process::id();
-    Some(system.processes().values().any(|p| p.pid().as_u32() != own && matches_tool(p.name(), p.cmd(), program)))
+    Some(
+        system
+            .processes()
+            .values()
+            .any(|p| p.pid().as_u32() != own && p.thread_kind().is_none() && matches_tool(p.name(), p.cmd(), program)),
+    )
 }
 
 /// Whether Docker Desktop itself is up, going by its backend and its window. `None` when the
@@ -103,9 +171,16 @@ fn matches_tool(name: &OsStr, cmd: &[OsString], program: &str) -> bool {
     }
     let names = launchers(program);
     let names = if names.is_empty() { std::slice::from_ref(&program) } else { names };
+    // npm renames itself `npm install foo` (its process title), which Linux and macOS then report
+    // as its name and command line: the first word counts as well as the whole text, which a
+    // Windows path with spaces needs.
     let is_tool = |text: &OsStr| {
-        let stem = Path::new(text).file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
-        names.iter().any(|name| stem.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with('-')))
+        let text = text.to_string_lossy();
+        let first = text.split_whitespace().next().unwrap_or_default();
+        [text.as_ref(), first].into_iter().any(|text| {
+            let stem = Path::new(text).file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+            names.iter().any(|name| stem.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with('-')))
+        })
     };
     is_tool(name) || cmd.iter().take(4).any(|arg| is_tool(arg))
 }
@@ -125,19 +200,32 @@ impl From<String> for Failure {
 }
 
 /// Runs the cleaner to completion or kills it at `timeout`, and returns the last line it printed,
-/// usually its own account of what it removed. `cwd` must be a directory sweep owns.
-pub(crate) fn run(program: &Path, args: &[String], cwd: &Path, timeout: Duration) -> Result<String, Failure> {
-    let said = output(program, args, cwd, timeout)?;
+/// usually its own account of what it removed. `cwd` must be a directory sweep owns. `path`, when
+/// given, is the child's `PATH`: the search path the program was found on.
+pub(crate) fn run(program: &Path, args: &[String], cwd: &Path, timeout: Duration, path: Option<&OsStr>) -> Result<String, Failure> {
+    let said = output(program, args, cwd, timeout, path)?;
     Ok(said.lines().rev().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default().chars().take(200).collect())
 }
 
 /// Like `run`, and returns everything the program printed.
-pub(crate) fn output(program: &Path, args: &[String], cwd: &Path, timeout: Duration) -> Result<String, Failure> {
+pub(crate) fn output(program: &Path, args: &[String], cwd: &Path, timeout: Duration, path: Option<&OsStr>) -> Result<String, Failure> {
     // Files rather than pipes: nobody drains a pipe while we poll, and a full one blocks the child.
     let (said, log) = (cwd.join("cleaner-stdout.log"), cwd.join("cleaner-stderr.log"));
     let stdout = File::create(&said).map_err(|e| e.to_string())?;
     let stderr = File::create(&log).map_err(|e| e.to_string())?;
-    let mut child = sweep_core::process::command(program)
+    let mut command = sweep_core::process::command(program);
+    // npm and pnpm are often `#!/usr/bin/env node` scripts: from an app started with the bare
+    // system PATH, `env` would not find the `node` sitting next to them.
+    if let Some(path) = path {
+        command.env("PATH", path);
+    }
+    // A group of its own, so that a timeout can end the tool's own children with it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
@@ -173,7 +261,8 @@ pub(crate) fn output(program: &Path, args: &[String], cwd: &Path, timeout: Durat
     Err(Failure { error: status.to_string(), text: code.map(|code| Text::new("journal.exit_code").with("code", code)) })
 }
 
-/// Batch shims (`npm.cmd`) run the real tool as a grandchild, which `Child::kill` leaves alive.
+/// Batch shims (`npm.cmd`) and shell wrappers run the real tool as a grandchild, which
+/// `Child::kill` leaves alive.
 pub(crate) fn kill_tree(child: &mut Child) {
     if cfg!(windows)
         && let Some(root) = std::env::var_os("SystemRoot")
@@ -184,8 +273,37 @@ pub(crate) fn kill_tree(child: &mut Child) {
             .stderr(Stdio::null())
             .status();
     }
+    // `output` made the child the leader of its own group. Sent before `wait`, while the pid is
+    // still reserved; for a child that leads no group there is no such group and nothing happens.
+    // The shell's builtin, since some systems (NixOS) have no `/bin/kill`. No `--`: dash, the
+    // `/bin/sh` of Debian and Ubuntu, reads it as a pid after `-9`, while every shell takes the
+    // operand that follows the signal as a pid, a negative one included.
+    if cfg!(unix) {
+        let _ = sweep_core::process::command("/bin/sh")
+            .args(["-c", "kill -9 \"-$1\"", "sh", &child.id().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Writes an executable script through a `sh` child, so that this process never holds a write
+/// descriptor on it: a test thread spawning a process at that moment would leak the descriptor
+/// into its child until that child execs, and running the script would fail with "Text file busy".
+#[cfg(all(test, unix))]
+pub(crate) fn write_executable(path: &Path, text: &str) {
+    use std::io::Write;
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+    assert!(child.wait().unwrap().success(), "could not write {}", path.display());
 }
 
 #[cfg(test)]
@@ -213,11 +331,17 @@ mod tests {
     fn matches_wrapped_tools_but_not_lookalikes() {
         let cmd = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
         assert!(matches_tool(OsStr::new("uv.exe"), &[], "uv"));
-        assert!(matches_tool(OsStr::new("node.exe"), &cmd(&["node", r"C:\n\node_modules\npm\bin\npm-cli.js", "i"]), "npm"));
+        // A backslash only separates folders on Windows.
+        #[cfg(windows)]
+        {
+            assert!(matches_tool(OsStr::new("node.exe"), &cmd(&["node", r"C:\n\node_modules\npm\bin\npm-cli.js", "i"]), "npm"));
+            assert!(matches_tool(OsStr::new("node.exe"), &cmd(&["node", r"C:\n\node_modules\npm\bin\npx-cli.js", "x"]), "npm"));
+        }
+        assert!(matches_tool(OsStr::new("node"), &cmd(&["node", "/usr/lib/node_modules/npm/bin/npm-cli.js", "i"]), "npm"));
+        assert!(matches_tool(OsStr::new("node"), &cmd(&["node", "/usr/lib/node_modules/npm/bin/npx-cli.js", "x"]), "npm"));
         assert!(matches_tool(OsStr::new("python.exe"), &cmd(&["python", "-m", "pip", "install", "x"]), "pip"));
         assert!(!matches_tool(OsStr::new("uvicorn.exe"), &cmd(&["uvicorn", "app:app"]), "uv"));
         assert!(matches_tool(OsStr::new("uvx.exe"), &cmd(&["uvx", "ruff"]), "uv"));
-        assert!(matches_tool(OsStr::new("node.exe"), &cmd(&["node", r"C:\n\node_modules\npm\bin\npx-cli.js", "x"]), "npm"));
         assert!(matches_tool(OsStr::new("pnpx.cmd"), &[], "pnpm"));
         assert!(matches_tool(OsStr::new("pip3.exe"), &[], "pip"));
         assert!(!matches_tool(OsStr::new("npx.cmd"), &[], "pnpm"));
@@ -228,6 +352,12 @@ mod tests {
         assert!(!matches_tool(OsStr::new("docker-agent.exe"), &cmd(&["docker-agent", "serve"]), "docker"));
         assert!(!matches_tool(OsStr::new("wsl.exe"), &cmd(&["wsl.exe", "-d", "docker-desktop"]), "docker"));
         assert!(!matches_tool(OsStr::new("node.exe"), &cmd(&["node", "server.js"]), "npm"));
+        // npm's process title, as Linux and macOS report it: the name cut to 15 bytes, one argument.
+        assert!(matches_tool(OsStr::new("npm install fo"), &cmd(&["npm install foo"]), "npm"));
+        assert!(matches_tool(OsStr::new("node"), &cmd(&["npm exec cowsay"]), "npm"));
+        assert!(!matches_tool(OsStr::new("node"), &cmd(&["npmrc-tool install"]), "npm"));
+        #[cfg(windows)]
+        assert!(matches_tool(OsStr::new("node.exe"), &cmd(&["node", r"C:\Program Files\nodejs\node_modules\npm\bin\npm-cli.js"]), "npm"));
     }
 
     #[cfg(windows)]
@@ -251,22 +381,132 @@ mod tests {
         assert_eq!(resolve("missing", &path, pathext), None);
         assert_eq!(resolve(r"bin\standin", &path, pathext), None);
 
-        assert_eq!(run(&found, &[], &cwd, TIMEOUT).unwrap(), "Removed 3 files");
+        assert_eq!(run(&found, &[], &cwd, TIMEOUT, None).unwrap(), "Removed 3 files");
         let ran_in = fs::read_to_string(cwd.join("where.txt")).unwrap();
         assert!(ran_in.trim().eq_ignore_ascii_case(&cwd.to_string_lossy()), "{ran_in}");
 
-        let failed = run(&bin.join("failing.cmd"), &[], &cwd, TIMEOUT).unwrap_err();
+        let failed = run(&bin.join("failing.cmd"), &[], &cwd, TIMEOUT, None).unwrap_err();
         // What the tool said is its own words, so there is nothing to translate.
         assert_eq!((failed.error.as_str(), failed.text), ("boom", None));
-        let silent = run(&bin.join("silent.cmd"), &[], &cwd, TIMEOUT).unwrap_err();
+        let silent = run(&bin.join("silent.cmd"), &[], &cwd, TIMEOUT, None).unwrap_err();
         assert_eq!((silent.error.as_str(), silent.text), ("exit code: 3", Some(Text::new("journal.exit_code").with("code", 3))));
 
         let started = Instant::now();
-        let error = run(&bin.join("slow.cmd"), &[], &cwd, Duration::from_millis(300)).unwrap_err();
+        let error = run(&bin.join("slow.cmd"), &[], &cwd, Duration::from_millis(300), None).unwrap_err();
         assert!(error.error.contains("timed out"), "{error:?}");
         assert_eq!(error.text.map(|text| text.key).as_deref(), Some("journal.timed_out"));
         assert!(started.elapsed() < Duration::from_secs(10));
         // The timed-out script's `ping` can outlive it and keep `cwd` open for a while.
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tool_folders_follow_the_startup_path_once_each_and_only_if_they_exist() {
+        let home = std::env::temp_dir().join("sweep-tool-home");
+        let split = |path: Option<OsString>| path.map(|path| std::env::split_paths(&path).collect::<Vec<_>>()).unwrap_or_default();
+        let startup = std::env::join_paths([home.join("first"), home.join(".cargo/bin")]).unwrap();
+        // Injected rather than read: which of these folders exist depends on the machine.
+        let missing = [home.join(".bun/bin"), PathBuf::from("/snap/bin"), PathBuf::from("/opt/homebrew/bin")];
+        let exists = |dir: &Path| !missing.iter().any(|m| m == dir);
+
+        // Windows keeps its PATH exactly.
+        assert_eq!(search_path_with("windows", Some(startup.clone()), &home, exists), Some(startup.clone()));
+        assert_eq!(search_path_with("windows", None, &home, exists), None);
+
+        let linux = split(search_path_with("linux", Some(startup.clone()), &home, exists));
+        let expected = ["first", ".cargo/bin"].map(|dir| home.join(dir)).into_iter().chain([PathBuf::from("/usr/local/bin")]);
+        let expected: Vec<PathBuf> = expected.chain([".local/bin", ".local/share/pnpm", ".volta/bin"].map(|dir| home.join(dir))).collect();
+        assert_eq!(linux, expected);
+
+        let macos = split(search_path_with("macos", Some(startup.clone()), &home, exists));
+        let expected = ["first", ".cargo/bin"].map(|dir| home.join(dir)).into_iter().chain([PathBuf::from("/usr/local/bin")]);
+        let expected: Vec<PathBuf> = expected.chain([".local/bin", "Library/pnpm", ".volta/bin"].map(|dir| home.join(dir))).collect();
+        assert_eq!(macos, expected);
+
+        // No startup PATH at all: the folders alone.
+        assert_eq!(split(search_path_with("linux", None, &home, exists)).first(), Some(&PathBuf::from("/usr/local/bin")));
+        // Nothing to add: the startup PATH comes back as it was, byte for byte.
+        assert_eq!(search_path_with("linux", Some(startup.clone()), &home, |_: &Path| false), Some(startup));
+        assert_eq!(search_path_with("macos", None, &home, |_: &Path| false), None);
+    }
+
+    /// Writes an executable `#!/bin/sh` script.
+    #[cfg(unix)]
+    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        write_executable(&path, &format!("#!/bin/sh\n{body}"));
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_cleaner_runs_with_the_path_it_was_found_on() {
+        let root = scratch("child-path");
+        let (bin, tools, cwd) = (root.join("bin"), root.join("tools"), root.join("cwd"));
+        for dir in [&bin, &tools, &cwd] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        // What `npm` is under Homebrew: a script whose interpreter sits in a folder of its own.
+        let interpreter = format!("sweep-interpreter-{}", std::process::id());
+        script(&tools, &interpreter, "echo interpreted\n");
+        let cleaner = bin.join("standin");
+        write_executable(&cleaner, &format!("#!/usr/bin/env {interpreter}\n"));
+
+        let path = std::env::join_paths([tools.clone(), PathBuf::from("/usr/bin"), PathBuf::from("/bin")]).unwrap();
+        assert_eq!(run(&cleaner, &[], &cwd, TIMEOUT, Some(&path)).unwrap(), "interpreted");
+        // Without it the child keeps this process's PATH, which does not have the interpreter.
+        assert!(run(&cleaner, &[], &cwd, TIMEOUT, None).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolves_executables_on_absolute_entries_and_kills_the_group_on_timeout() {
+        let root = scratch("resolve-unix");
+        let (bin, cwd) = (root.join("bin"), root.join("cwd"));
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&cwd).unwrap();
+        let found = script(&bin, "standin", "pwd > where.txt\necho first\necho Removed 3 files\necho\nexit 0\n");
+        // Not executable: a file that merely shares a tool's name.
+        fs::write(bin.join("plain"), "#!/bin/sh\nexit 0\n").unwrap();
+        script(&bin, "failing", "echo boom >&2\nexit 3\n");
+        script(&bin, "silent", "exit 3\n");
+        // The tool's own child: what a timeout must end too.
+        script(&bin, "slow", "sleep 30 &\necho $! > sleep.pid\nwait\n");
+
+        let path = std::env::join_paths([PathBuf::from("."), PathBuf::new(), PathBuf::from("bin"), bin.clone()]).unwrap();
+        assert_eq!(resolve("standin", &path, ""), Some(found.clone()));
+        let relative = std::env::join_paths([".", "bin"]).unwrap();
+        assert_eq!(resolve("standin", &relative, ""), None);
+        assert_eq!(resolve("missing", &path, ""), None);
+        assert_eq!(resolve("plain", &path, ""), None);
+        assert_eq!(resolve("bin/standin", &path, ""), None);
+
+        assert_eq!(run(&found, &[], &cwd, TIMEOUT, None).unwrap(), "Removed 3 files");
+        // The shell prints the physical path, and the temp folder of macOS is behind a link.
+        let ran_in = fs::read_to_string(cwd.join("where.txt")).unwrap();
+        assert_eq!(PathBuf::from(ran_in.trim()), fs::canonicalize(&cwd).unwrap());
+
+        let failed = run(&bin.join("failing"), &[], &cwd, TIMEOUT, None).unwrap_err();
+        assert_eq!((failed.error.as_str(), failed.text), ("boom", None));
+        let silent = run(&bin.join("silent"), &[], &cwd, TIMEOUT, None).unwrap_err();
+        assert_eq!((silent.error.as_str(), silent.text), ("exit status: 3", Some(Text::new("journal.exit_code").with("code", 3))));
+
+        let started = Instant::now();
+        let error = run(&bin.join("slow"), &[], &cwd, Duration::from_secs(1), None).unwrap_err();
+        assert!(error.error.contains("timed out"), "{error:?}");
+        assert_eq!(error.text.map(|text| text.key).as_deref(), Some("journal.timed_out"));
+        let sleep = fs::read_to_string(cwd.join("sleep.pid")).unwrap().trim().to_owned();
+        // Gone, or a zombie waiting for whoever adopted it to reap it.
+        let alive = || {
+            let out = std::process::Command::new("ps").args(["-o", "stat=", "-p", &sleep]).output().unwrap();
+            let stat = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            !stat.is_empty() && !stat.starts_with('Z')
+        };
+        while alive() {
+            assert!(started.elapsed() < Duration::from_secs(10), "the tool's child outlived the timeout");
+            std::thread::sleep(Duration::from_millis(100));
+        }
         let _ = fs::remove_dir_all(&root);
     }
 }

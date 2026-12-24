@@ -34,6 +34,12 @@ pub fn data_disk(config: &ScanConfig) -> (PathBuf, PathBuf) {
 }
 
 pub fn scan(config: &ScanConfig) -> Vec<Candidate> {
+    // Windows only. On macOS the data disk is a sparse file, so a measured gain would always be
+    // zero, and reading Docker's container folder raises a privacy prompt. Docker Engine on Linux
+    // has no `desktop-linux` context, and falling back to another engine could prune the wrong one.
+    if config.os != "windows" {
+        return Vec::new();
+    }
     let (disk, _) = data_disk(config);
     // Docker is only asked when its data disk is there: without one there is nothing to hand back.
     if !disk.is_dir() {
@@ -247,5 +253,18 @@ mod tests {
         let root = std::env::temp_dir().join(format!("sweep-docker-{}-absent", std::process::id()));
         let config = ScanConfig { local_app_data: root, ..ScanConfig::from_env().unwrap() };
         assert!(scan(&config).is_empty());
+    }
+
+    #[test]
+    fn docker_is_never_asked_outside_windows() {
+        let fx = Disk::new("other-os");
+        let config = ScanConfig { local_app_data: fx.0.clone(), ..ScanConfig::from_env().unwrap() };
+        let (folder, file) = data_disk(&config);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(file, [0u8; 1000]).unwrap();
+        // The early return comes before `df`, so no `docker` process is started either.
+        for os in ["macos", "linux"] {
+            assert!(scan(&ScanConfig { os, ..config.clone() }).is_empty(), "{os}");
+        }
     }
 }

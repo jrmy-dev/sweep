@@ -98,7 +98,8 @@
 <!-- Shown from the status alone: until the report lands, the candidates are still inside "other". -->
 {#if status}
   <section aria-label={t('overview.diskUsage')}>
-    <div class="bar" role="img" aria-label={t('overview.disk', { volume: status.volume })}>
+    <!-- Outside Windows the shell sends no volume name, which would leave "Disk  usage". -->
+    <div class="bar" role="img" aria-label={status.volume ? t('overview.disk', { volume: status.volume }) : t('overview.diskUsage')}>
       <!-- Empty segments are left out so the 2px gaps do not stack into a phantom sliver. -->
       {#if other}<span class="seg other" style:width={pct(other)}></span>{/if}
       {#if review}<span class="seg review" style:width={pct(review)}></span>{/if}
@@ -382,6 +383,31 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  /* Beside the icon rail the fixed columns left the item a few letters: the trigger leaves the screen but is still read
+     aloud (the global .sr-only declarations, as CSS cannot add a class), and a long item wraps instead of clipping. */
+  @media (max-width: 720px) {
+    .activity {
+      grid-template-columns: 88px minmax(0, 1fr) auto;
+      height: auto;
+      min-height: var(--row);
+      padding-block: 4px;
+    }
+    .activity > :nth-child(2) {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+      white-space: nowrap;
+      border: 0;
+    }
+    .what {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
   }
   .outcome.quiet {
     color: var(--text-2);

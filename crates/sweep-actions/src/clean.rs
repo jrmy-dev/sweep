@@ -70,7 +70,7 @@ pub(crate) fn apply_locked(
 ) -> io::Result<(String, Vec<Entry>)> {
     let cutoff = now_millis().saturating_sub(RETRY_AFTER_MS);
     let recent = journal::read_all(state)?.into_iter().filter(|e| e.at_ms >= cutoff).collect();
-    let tool_path = std::env::var_os("PATH");
+    let tool_path = tool::search_path(config.os, std::env::var_os("PATH"), &config.home);
     let mut run = Run { state, id: lock.next_run_id()?, trigger, recent, entries: Vec::new(), budget, tool_path };
     // A disk is compacted last, once everything else has freed what it can inside it.
     let mut candidates = candidates.to_vec();
@@ -179,6 +179,12 @@ fn execute(run: &mut Run, config: &ScanConfig, candidate: &Candidate, approved: 
     }
 }
 
+/// Homebrew and python.org install only `pip3` on macOS, as some distributions do. The running
+/// check and the journal still say `pip`, whose launchers include `pip3`.
+fn cleaner_executable(run: &Run, program: &str) -> Option<PathBuf> {
+    run.resolve(program).or_else(|| if program == "pip" { run.resolve("pip3") } else { None })
+}
+
 fn run_cleaner(run: &mut Run, candidate: &Candidate, program: &str, args: &[String]) -> io::Result<()> {
     // A started run counts even if it failed or never reported back: the tool did its work or cannot.
     // By label as well: Docker's cleaners share one path, the data disk they all work in.
@@ -186,7 +192,7 @@ fn run_cleaner(run: &mut Run, candidate: &Candidate, program: &str, args: &[Stri
     if run.recently(&candidate.path, ran) {
         return run.skip(candidate, "this cleaner already ran in the last 24 h".into(), Text::new("journal.ran_recently"));
     }
-    let Some(executable) = run.resolve(program) else {
+    let Some(executable) = cleaner_executable(run, program) else {
         return run.skip(candidate, format!("{program} was not found on PATH"), Text::new("journal.not_on_path").with("tool", program));
     };
     // The budget does not gate a cleaner: a prune is all or nothing and frees only what nothing
@@ -202,7 +208,7 @@ fn run_cleaner(run: &mut Run, candidate: &Candidate, program: &str, args: &[Stri
     }
     let mut entry = run.entry(candidate, candidate.path.clone(), 0, Outcome::Pending);
     journal::append(run.state, &entry)?;
-    entry.outcome = match tool::run(&executable, args, &run.state.root, tool::TIMEOUT) {
+    entry.outcome = match tool::run(&executable, args, &run.state.root, tool::TIMEOUT, run.tool_path.as_deref()) {
         Ok(said) => {
             // The tool's own figure is kept next to the measured one, never instead of it.
             entry.note = Some(said).filter(|said| !said.is_empty()).map(|said| format!("{program}: {said}"));
@@ -482,6 +488,62 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_among_stale_children_are_left_alone() {
+        let root = scratch("symlink");
+        let state = State { root: root.join("state") };
+        let (target, elsewhere) = (root.join("target"), root.join("elsewhere"));
+        fs::create_dir_all(&target).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::write(elsewhere.join("precious.txt"), b"data").unwrap();
+        fs::write(target.join("plain.txt"), b"x").unwrap();
+        let (link, file_link) = (target.join("link"), target.join("file-link"));
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        std::os::unix::fs::symlink(elsewhere.join("precious.txt"), &file_link).unwrap();
+
+        let c = candidate(target.clone(), Verdict::Safe);
+        let (_, entries) = apply(&state, &config(), &[&c], Trigger::Manual, &[]).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, target.join("plain.txt"));
+        assert!(link.join("precious.txt").exists());
+        assert!(fs::symlink_metadata(&file_link).unwrap().file_type().is_symlink());
+        assert!(journal::read_all(&state).unwrap().iter().all(|e| e.path != link && e.path != file_link));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Writes an executable `#!/bin/sh` stand-in for a tool.
+    #[cfg(unix)]
+    fn standin(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        tool::write_executable(&path, &format!("#!/bin/sh\n{body}"));
+        path
+    }
+
+    /// Takes write permission away from a folder until dropped, so that nothing in it can be
+    /// renamed or deleted: what an open file does on Windows. Root ignores permissions, and CI
+    /// runners do not run tests as root.
+    #[cfg(unix)]
+    struct ReadOnly(PathBuf);
+
+    #[cfg(unix)]
+    impl ReadOnly {
+        fn new(dir: &Path) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o555)).unwrap();
+            Self(dir.to_path_buf())
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for ReadOnly {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            // Before the test removes its folder, which a read-only folder would make fail.
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+
     #[test]
     fn approval_covers_named_review_candidates_only() {
         let root = scratch("approve");
@@ -570,6 +632,27 @@ mod tests {
         fs::create_dir_all(&target).unwrap();
         // A lone surrogate: a legal NTFS name that has no UTF-8 form.
         let odd = target.join(std::ffi::OsString::from_wide(&[0x61, 0xD800]));
+        fs::write(&odd, b"x").unwrap();
+
+        let c = candidate(target.clone(), Verdict::Safe);
+        let (_, entries) = apply(&state, &config(), &[&c], Trigger::Manual, &[]).unwrap();
+        assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason, .. } if reason.contains("Unicode")));
+        assert!(odd.exists());
+        assert_eq!(journal::read_all(&state).unwrap().len(), 1);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_name_that_cannot_be_journaled_is_never_moved() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let root = scratch("unicode");
+        let state = State { root: root.join("state") };
+        let target = root.join("target");
+        fs::create_dir_all(&target).unwrap();
+        // Bytes that are not UTF-8: a legal Linux name (APFS refuses it) with no UTF-8 form.
+        let odd = target.join(std::ffi::OsStr::from_bytes(b"bad\xff"));
         fs::write(&odd, b"x").unwrap();
 
         let c = candidate(target.clone(), Verdict::Safe);
@@ -884,6 +967,30 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_build_artifact_that_cannot_be_renamed_stays_in_place() {
+        let root = scratch("build-locked");
+        let state = State { root: root.join("state") };
+        let (config, c) = stale_build(&root);
+        let before = tree(&c.path);
+        // Renaming an entry needs write permission on the folder that holds it.
+        let held = ReadOnly::new(c.path.parent().unwrap());
+
+        let (run_id, entries) = apply(&state, &config, &[&c], Trigger::Manual, &approve(&c.label)).unwrap();
+        assert!(matches!(entries[0].outcome, Outcome::Failed { .. }), "{:?}", entries[0]);
+        assert_eq!((entries[0].bytes, &entries[0].quarantined_at), (0, &None));
+        // The intent was journaled, so the failure is on record next to it.
+        assert_eq!(journal::read_all(&state).unwrap().len(), 2);
+        assert!(quarantine::restore(&state, &run_id).unwrap().is_empty());
+        drop(held);
+        assert_eq!(tree(&c.path), before);
+
+        let (_, entries) = apply(&state, &config, &[&c], Trigger::Manual, &approve(&c.label)).unwrap();
+        assert_eq!(entries[0].outcome, Outcome::Done);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn restore_says_so_when_the_repository_is_gone() {
         let root = scratch("build-orphan");
@@ -1010,6 +1117,35 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_purge_reports_what_it_freed_and_its_run_is_not_restored() {
+        let root = scratch("restore-purge-failed");
+        let state = State { root: root.join("state") };
+        let target = root.join("target");
+        fs::create_dir_all(target.join("old-dir/locked")).unwrap();
+        fs::write(target.join("old-dir/a.bin"), [0u8; 64]).unwrap();
+        fs::write(target.join("old-dir/locked/z.bin"), [0u8; 36]).unwrap();
+        let (run_id, entries) = apply(&state, &config(), &[&candidate(target.clone(), Verdict::Safe)], Trigger::Manual, &[]).unwrap();
+        let held = entries[0].quarantined_at.clone().unwrap();
+        let run_dir = state.quarantine_dir().join(&run_id);
+        // Nothing in a read-only folder can be deleted, while `a.bin` next to it can.
+        let guard = ReadOnly::new(&held.join("locked"));
+
+        let before = dir_size(&run_dir);
+        let purged = quarantine::purge_run(&state, &run_id, Trigger::Manual).unwrap();
+        assert!(matches!(purged[0].outcome, Outcome::Failed { .. }), "{:?}", purged[0]);
+        assert_eq!(purged[0].bytes, before - dir_size(&run_dir));
+        assert!(purged[0].bytes < before);
+        drop(guard);
+
+        let restored = quarantine::restore(&state, &run_id).unwrap();
+        assert!(matches!(&restored[0].outcome, Outcome::Skipped { reason, .. } if reason.contains("purge of this run was interrupted")));
+        assert!(!target.join("old-dir").exists());
+        assert!(held.join("locked/z.bin").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn purge_run_deletes_that_run_and_nothing_else() {
         let root = scratch("purge-run");
@@ -1068,6 +1204,27 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn purging_a_run_removes_the_symlinks_inside_it_but_not_their_targets() {
+        let root = scratch("purge-symlink");
+        let state = State { root: root.join("state") };
+        let (item, elsewhere) = (state.quarantine_dir().join("1000").join("0-node_modules"), root.join("elsewhere"));
+        fs::create_dir_all(&item).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::write(elsewhere.join("precious.txt"), b"data").unwrap();
+        // What a pnpm-style `node_modules` is full of.
+        std::os::unix::fs::symlink(&elsewhere, item.join("pkg")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.join("precious.txt"), item.join("file")).unwrap();
+        assert!(item.join("pkg/precious.txt").exists());
+
+        let purged = quarantine::purge_run(&state, "1000", Trigger::Manual).unwrap();
+        assert_eq!(purged[0].outcome, Outcome::Purged);
+        assert!(!state.quarantine_dir().join("1000").exists());
+        assert_eq!(fs::read(elsewhere.join("precious.txt")).unwrap(), b"data");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[cfg(windows)]
     #[test]
     fn a_cleaner_is_not_started_while_its_tool_runs() {
@@ -1103,6 +1260,58 @@ mod tests {
         wait_until(true);
         let outcome = clean();
         tool::kill_tree(&mut standin);
+        let running = Some(Text::new("journal.tool_running").with("tool", &program));
+        assert_eq!(outcome, Outcome::Skipped { reason: format!("{program} is running"), reason_text: running });
+        assert!(!marker.exists());
+
+        // Same candidate once the tool is gone, with a budget of zero: the cap never blocks a cleaner.
+        wait_until(false);
+        assert_eq!(clean(), Outcome::Done);
+        assert!(marker.exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cleaner_is_not_started_while_its_tool_runs() {
+        use std::os::unix::process::CommandExt;
+
+        let root = scratch("running");
+        let state = State { root: root.join("state") };
+        let (bin, live, cache) = (root.join("bin"), root.join("live"), root.join("cache"));
+        for dir in [&bin, &live, &cache, &state.root] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        // A name no real tool has: the "cleaner" and the "running tool" are both scripts of this test.
+        let program = format!("sweep-standin-{}", std::process::id());
+        let marker = root.join("cleaned.txt");
+        standin(&bin, &program, &format!("echo ran > '{}'\n", marker.display()));
+        // Not `exec sleep`: the shell must stay, since it is the process that carries the script's
+        // path in its command line (Linux cuts the process name to 15 characters, macOS says `sh`).
+        let script = standin(&live, &program, "sleep 30\nexit 0\n");
+        let action = Action::RunCommand { program: program.clone(), args: Vec::new() };
+        let c = Candidate { kind: Kind::ToolCache, action, ..candidate(cache, Verdict::Safe) };
+        let clean = || {
+            let tool_path = Some(bin.clone().into_os_string());
+            let mut run =
+                Run { state: &state, id: "1".into(), trigger: Trigger::Manual, recent: Vec::new(), entries: Vec::new(), budget: 0, tool_path };
+            run_cleaner(&mut run, &c, &program, &[]).unwrap();
+            run.entries.remove(0).outcome
+        };
+        let wait_until = |running: bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while tool::is_running(&program) != Some(running) {
+                assert!(std::time::Instant::now() < deadline, "stand-in never became running={running}");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        };
+
+        // Through `sh`, as the kernel would run it, and in a group of its own so that `kill_tree`
+        // ends its `sleep` too.
+        let mut tool_process = std::process::Command::new("/bin/sh").arg(&script).process_group(0).spawn().unwrap();
+        wait_until(true);
+        let outcome = clean();
+        tool::kill_tree(&mut tool_process);
         let running = Some(Text::new("journal.tool_running").with("tool", &program));
         assert_eq!(outcome, Outcome::Skipped { reason: format!("{program} is running"), reason_text: running });
         assert!(!marker.exists());
@@ -1154,6 +1363,99 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn cleaners_sharing_a_path_each_run_once_and_journal_what_the_tool_said() {
+        let root = scratch("shared-path");
+        let state = State { root: root.join("state") };
+        let (bin, disk) = (root.join("bin"), root.join("disk"));
+        for dir in [&bin, &disk, &state.root] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(disk.join("data.raw"), [0u8; 64]).unwrap();
+        // A name no real tool has: the "cleaner" is a script of this test.
+        let program = format!("sweep-standin-shared-{}", std::process::id());
+        standin(&bin, &program, "echo deleted: sha256:0\necho Total reclaimed space: 5GB\n");
+        let cleaner = |label: &str| {
+            let action = Action::RunCommand { program: program.clone(), args: Vec::new() };
+            Candidate { kind: Kind::VirtualDisk, label: label.into(), action, ..candidate(disk.clone(), Verdict::Review) }
+        };
+        let clean = |c: &Candidate| {
+            let (recent, tool_path) = (journal::read_all(&state).unwrap(), Some(bin.clone().into_os_string()));
+            let mut run = Run { state: &state, id: "1".into(), trigger: Trigger::Manual, recent, entries: Vec::new(), budget: 0, tool_path };
+            run_cleaner(&mut run, c, &program, &[]).unwrap();
+            run.entries.remove(0)
+        };
+        let (images, cache) = (cleaner("images"), cleaner("build cache"));
+
+        // The file did not shrink: the tool's figure is a note, the measured one stays zero.
+        let done = clean(&images);
+        let said = format!("{program}: Total reclaimed space: 5GB");
+        assert_eq!((&done.outcome, done.bytes, done.note.as_deref()), (&Outcome::Done, 0, Some(said.as_str())));
+        // Same path, another label: its own cooldown.
+        assert_eq!(clean(&cache).outcome, Outcome::Done);
+        assert!(matches!(clean(&images).outcome, Outcome::Skipped { reason, .. } if reason.contains("24 h")));
+
+        let journaled = journal::read_all(&state).unwrap();
+        let noted: Vec<&str> = journaled.iter().filter(|e| e.outcome == Outcome::Done).map(|e| e.label.as_str()).collect();
+        assert_eq!(noted, ["images", "build cache"]);
+        assert!(journaled.iter().filter(|e| e.outcome == Outcome::Done).all(|e| e.note.as_deref() == Some(said.as_str())));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn pip_falls_back_to_pip3_and_nothing_else_does() {
+        let root = scratch("pip3");
+        let state = State { root: root.join("state") };
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let place = |name: &str| {
+            #[cfg(windows)]
+            fs::write(bin.join(format!("{name}.cmd")), "@exit /b 0\r\n").unwrap();
+            #[cfg(unix)]
+            standin(&bin, name, "exit 0\n");
+        };
+        let stem = |found: Option<PathBuf>| found.map(|p| p.file_stem().unwrap().to_string_lossy().to_lowercase());
+        let run = Run { tool_path: Some(bin.clone().into_os_string()), ..Run::for_test(&state, Trigger::Manual) };
+
+        assert_eq!(stem(cleaner_executable(&run, "pip")), None);
+        place("pip3");
+        place("npm3");
+        assert_eq!(stem(cleaner_executable(&run, "pip")).as_deref(), Some("pip3"));
+        assert_eq!(stem(cleaner_executable(&run, "npm")), None);
+        // `pip` itself, when there is one, keeps priority.
+        place("pip");
+        assert_eq!(stem(cleaner_executable(&run, "pip")).as_deref(), Some("pip"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cleaner_finds_its_interpreter_on_the_path_it_was_found_on() {
+        let root = scratch("interpreter");
+        let state = State { root: root.join("state") };
+        let (bin, tools, cache) = (root.join("bin"), root.join("tools"), root.join("cache"));
+        for dir in [&bin, &tools, &cache, &state.root] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        // What `npm` is under Homebrew: a script whose interpreter is only on the run's search path.
+        let program = format!("sweep-standin-env-{}", std::process::id());
+        let interpreter = format!("sweep-interpreter-{}", std::process::id());
+        standin(&tools, &interpreter, "echo cleaned by the interpreter\n");
+        tool::write_executable(&bin.join(&program), &format!("#!/usr/bin/env {interpreter}\n"));
+        let action = Action::RunCommand { program: program.clone(), args: Vec::new() };
+        let c = Candidate { kind: Kind::ToolCache, action, ..candidate(cache, Verdict::Safe) };
+        let tool_path = std::env::join_paths([bin.clone(), tools.clone(), PathBuf::from("/usr/bin"), PathBuf::from("/bin")]).unwrap();
+        let mut run = Run { tool_path: Some(tool_path), ..Run::for_test(&state, Trigger::Manual) };
+
+        run_cleaner(&mut run, &c, &program, &[]).unwrap();
+        let said = format!("{program}: cleaned by the interpreter");
+        let journaled = journal::read_all(&state).unwrap();
+        let last = journaled.last().unwrap();
+        assert_eq!((&last.outcome, last.note.as_deref()), (&Outcome::Done, Some(said.as_str())));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn a_disk_is_never_compacted_by_a_background_run_or_without_approval() {
         let root = scratch("compact-gates");
@@ -1201,6 +1503,30 @@ mod tests {
         assert_eq!(journal::read_all(&state).unwrap().len(), 2);
 
         // A person asking gets a fresh attempt, and it succeeds once the file is released.
+        drop(held);
+        let purged = quarantine::purge(&state, Duration::ZERO, Trigger::Manual).unwrap();
+        assert_eq!(purged[0].outcome, Outcome::Purged);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_purge_that_keeps_failing_is_journaled_once_a_day() {
+        let root = scratch("purge-fail");
+        let state = State { root: root.join("state") };
+        let run_dir = state.quarantine_dir().join("1000");
+        fs::create_dir_all(&run_dir).unwrap();
+        fs::write(run_dir.join("held.bin"), b"x").unwrap();
+        // A read-only folder: the file in it cannot be deleted while this lives.
+        let held = ReadOnly::new(&run_dir);
+
+        let failed = quarantine::purge(&state, Duration::ZERO, Trigger::Daemon).unwrap();
+        assert!(matches!(failed[0].outcome, Outcome::Failed { .. }));
+        assert_eq!(journal::read_all(&state).unwrap().len(), 2);
+        assert!(quarantine::purge(&state, Duration::ZERO, Trigger::Daemon).unwrap().is_empty());
+        assert_eq!(journal::read_all(&state).unwrap().len(), 2);
+
+        // A person asking gets a fresh attempt, and it succeeds once the folder is writable again.
         drop(held);
         let purged = quarantine::purge(&state, Duration::ZERO, Trigger::Manual).unwrap();
         assert_eq!(purged[0].outcome, Outcome::Purged);

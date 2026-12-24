@@ -13,6 +13,8 @@
   import { t } from './lib/i18n.svelte.js';
   import { reportLoading, running } from './lib/run.svelte.js';
   import { settingsDirty } from './lib/settings.svelte.js';
+  import UpdateBanner from './lib/UpdateBanner.svelte';
+  import { updates } from './lib/updates.svelte.js';
 
   const screens = [
     { id: 'overview', name: 'nav.overview', icon: LayoutDashboard, view: Overview },
@@ -48,7 +50,11 @@
       },
       () => {},
     );
+    // Read from the shell's memory, so polling it costs no request to GitHub.
+    updates.load();
   }
+  // Outside Windows the shell sends an empty volume: "Free on /" would mean nothing to most people.
+  const freeLabel = $derived(status?.volume ? t('nav.freeOn', { volume: status.volume }) : t('nav.free'));
   // Holds the error's place in the sentence, as in History, so each part can carry its own language.
   const SLOT = '\u0000';
   const backgroundParts = $derived.by(() => {
@@ -125,9 +131,9 @@
         <kbd aria-hidden="true">{shortcut(i)}</kbd>
       </button>
     {/each}
-    <div class="foot" title={narrow.current && status ? `${t('nav.freeOn', { volume: status.volume })} ${sizeText(status.free_bytes)}${status.low_space_alert ? ` · ${t('nav.lowSpace')}` : ''}` : undefined}>
+    <div class="foot" title={narrow.current && status ? `${freeLabel} ${sizeText(status.free_bytes)}${status.low_space_alert ? ` · ${t('nav.lowSpace')}` : ''}` : undefined}>
       {#if status}
-        <div class="col-head" class:sr-only={narrow.current}>{t('nav.freeOn', { volume: status.volume })}</div>
+        <div class="col-head" class:sr-only={narrow.current}>{freeLabel}</div>
         <div class="free" class:low={status.low_space_alert}>{sizeText(status.free_bytes)}</div>
         <!-- Said in words too: the red alone means nothing to a screen reader or to colour-blind eyes. -->
         {#if status.low_space_alert}
@@ -151,6 +157,7 @@
         <button class="btn quiet" onclick={dismiss} aria-label={t('common.dismiss')} title={t('common.dismiss')}><X size={14} strokeWidth={1.75} /></button>
       </div>
     {/if}
+    <UpdateBanner />
     <main bind:this={mainEl}>
       <active.view {go} refresh={refreshStatus} {status} />
     </main>

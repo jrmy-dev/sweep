@@ -10,7 +10,7 @@ use rayon::prelude::*;
 
 use crate::candidate::{Action, Candidate, Kind, Text, Verdict};
 use crate::sessions::Liveness;
-use crate::rules::git::{git, git_command, normalize, repositories};
+use crate::rules::git::{git, git_command, liveness_key, repositories};
 use crate::size::{dir_size, is_older, is_reparse_point, is_tree_older};
 use crate::ScanConfig;
 
@@ -73,7 +73,7 @@ pub fn recheck(artifact: &Path, config: &ScanConfig) -> (Verdict, String) {
 /// not be read blocks as well: it cannot prove the repository unused. A session in a folder
 /// above the repository does not block: the other gates see it as soon as it builds here.
 fn in_use(repo: &Path, liveness: &Liveness) -> Option<(Verdict, String)> {
-    if let Some((reason, _)) = liveness.user_inside(&normalize(repo)) {
+    if let Some((reason, _)) = liveness.user_inside(&liveness_key(repo)) {
         return Some((Verdict::Keep, format!("Repository in use: {reason}")));
     }
     liveness.unreadable().map(|(reason, _)| (Verdict::Review, reason.into()))
@@ -342,9 +342,9 @@ mod tests {
     #[test]
     fn repo_in_use_or_of_unknown_use_is_left_alone() {
         let fx = Fixture::new("session");
-        let inside = vec![normalize(&fx.repo().join("api"))];
+        let inside = vec![liveness_key(&fx.repo().join("api"))];
         // A sibling folder, and the folder holding the repository, as a session in the home folder would be.
-        let elsewhere = vec![normalize(&fx.0.join("other")), normalize(&fx.0)];
+        let elsewhere = vec![liveness_key(&fx.0.join("other")), liveness_key(&fx.0)];
         let found = |liveness: Liveness| scan_repo(&fx.repo(), OLD, &liveness).len();
         assert_eq!(found(Liveness { session_cwds: Some(inside.clone()), ..nobody() }), 0);
         assert_eq!(found(Liveness { process_cwds: Some(inside), ..nobody() }), 0);
@@ -488,6 +488,25 @@ mod tests {
         blocked_by(&repo.join("node_modules"), &config, "links are never moved");
         // Removing a junction with `remove_dir` drops the link only, never its target.
         fs::remove_dir(repo.join("node_modules")).unwrap();
+        assert!(elsewhere.join("precious.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_is_neither_proposed_nor_passed() {
+        let fx = Fixture::new("symlink");
+        let (config, repo) = (fx.config(OLD), fx.repo());
+        let elsewhere = fx.0.join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        fs::write(elsewhere.join("precious.txt"), b"data").unwrap();
+        backdate(&elsewhere, 2 * DAY);
+        fs::remove_dir_all(repo.join("node_modules")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, repo.join("node_modules")).unwrap();
+
+        assert!(scan_repo(&repo, OLD, &nobody()).is_empty());
+        blocked_by(&repo.join("node_modules"), &config, "links are never moved");
+        // A symlink is a file to `remove_file`, which drops the link only, never its target.
+        fs::remove_file(repo.join("node_modules")).unwrap();
         assert!(elsewhere.join("precious.txt").exists());
     }
 }

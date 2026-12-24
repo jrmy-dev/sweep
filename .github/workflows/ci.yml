@@ -7,8 +7,11 @@ on:
 
 jobs:
   core:
-    # sweep targets Windows: the rules, gates and tests rely on Windows paths and tools.
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -22,6 +25,19 @@ jobs:
           git config --global user.email "ci@example.com"
       - run: cargo test --locked
       - run: cargo clippy --locked --all-targets -- -D warnings
+      # The macOS and Linux cache paths in rules/caches.rs come from the tools' docs:
+      # print what the tools on the runner report, to compare by hand. Never fails the job,
+      # and runs even when the tests fail, which is when the paths matter most.
+      - name: Report tool cache locations
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          command -v uv >/dev/null && echo "uv: $(uv cache dir)" || true
+          command -v pnpm >/dev/null && echo "pnpm: $(pnpm store path)" || true
+          command -v npm >/dev/null && echo "npm: $(npm config get cache)" || true
+          command -v pip >/dev/null && echo "pip: $(pip cache dir)" || true
+          command -v go >/dev/null && echo "go: $(go env GOCACHE)" || true
 
   frontend:
     runs-on: ubuntu-latest
@@ -42,14 +58,21 @@ jobs:
       - run: pnpm build
 
   shell:
-    # Windows avoids installing webkit2gtk just to compile the Tauri crate,
-    # and it is the only platform the app targets.
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04, macos-latest]
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: app/src-tauri
     steps:
       - uses: actions/checkout@v4
+      - name: Linux system dependencies
+        if: startsWith(matrix.os, 'ubuntu')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev pkg-config patchelf
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -58,7 +81,8 @@ jobs:
           workspaces: app/src-tauri
       # tauri::generate_context! requires frontendDist to exist at compile time
       - name: Stub frontend dist
-        run: New-Item -ItemType Directory -Force ../dist | Out-Null
+        shell: bash
+        run: mkdir -p ../dist
       - run: cargo check --locked
       - run: cargo test --locked
       - run: cargo clippy --locked --all-targets -- -D warnings

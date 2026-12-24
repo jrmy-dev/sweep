@@ -18,7 +18,7 @@ const KEY_SERVICE: &str = "sweep";
 const KEY_ACCOUNT: &str = "anthropic-api-key";
 const LANGUAGES: [&str; 8] = ["en", "fr", "de", "es", "it", "pt", "ja", "zh"];
 
-const SYSTEM: &str = "You help a person decide whether to clean items that a disk cleaner found on their Windows PC. \
+const SYSTEM: &str = "You help a person decide whether to clean items that a disk cleaner found on their computer. \
 Each item is something the cleaner could not prove safe to remove, so it asks the person. You see only metadata: \
 a label, a kind, a size and the cleaner's own reason. For each item, give a leaning: likely_unused when the \
 metadata suggests nobody needs it any more, still_used when it suggests the person still relies on it, unsure \
@@ -76,7 +76,8 @@ pub trait Ask {
     fn ask(&self, key: &str, user: &str) -> impl Future<Output = Result<String, String>> + Send;
 }
 
-/// The key lives in Windows Credential Manager, never in the config file or the journal.
+/// The key lives in the OS credential store (Credential Manager, Keychain, Secret Service), never
+/// in the config file or the journal.
 pub struct CredentialManager;
 
 impl CredentialManager {

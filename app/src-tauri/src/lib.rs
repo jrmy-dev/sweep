@@ -2,6 +2,8 @@
 //! closed, so no WebView stays in memory while the app idles in the tray.
 
 mod ai;
+mod autostart;
+mod updates;
 
 use std::fs;
 use std::time::Duration;
@@ -12,9 +14,11 @@ use sweep_actions::{Entry, Outcome, State, Trigger, cache, journal, quarantine};
 use sweep_core::candidate::Text;
 use sweep_core::processes::Leftover;
 use sweep_core::{ScanConfig, ScanReport, disk, size};
-use tauri::menu::{Menu, MenuItem};
+use tauri::image::Image;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri::utils::config::BundleType;
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, Wry};
 
 const REPORT_MAX_AGE: Duration = Duration::from_secs(15 * 60);
 const GB: u64 = 1024 * 1024 * 1024;
@@ -77,11 +81,18 @@ struct StatusView {
     free_bytes: u64,
     total_bytes: u64,
     low_space_alert: bool,
-    /// Drive holding the user profile, e.g. `C:`.
+    /// Drive holding the user profile, e.g. `C:`; empty outside Windows, where there are no drive letters.
     volume: String,
     quarantine_days: u64,
     /// Why the last background pass failed, so an unattended failure is not silent.
     background_error: Option<String>,
+}
+
+fn volume(os: &str, home: &std::path::Path) -> String {
+    if os != "windows" {
+        return String::new();
+    }
+    home.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 fn read_status() -> CommandResult<StatusView> {
@@ -89,7 +100,7 @@ fn read_status() -> CommandResult<StatusView> {
     let config = Config::load(&state).map_err(text)?;
     let home = scan_config(&state)?.home;
     let (free_bytes, total_bytes) = disk::space(&home).ok_or("Could not read free disk space")?;
-    let volume = home.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned()).unwrap_or_default();
+    let volume = volume(std::env::consts::OS, &home);
     Ok(StatusView {
         at_ms: sweep_core::now_millis(),
         free_bytes,
@@ -396,9 +407,46 @@ fn wait_minutes(pass: CommandResult<u64>, configured: impl FnOnce() -> CommandRe
     pass.or_else(|_| configured()).unwrap_or(30).max(5)
 }
 
+/// The first line of the tray menu: the low-space alert first, since Linux trays have no tooltip
+/// to show it, then an installed update waiting for a restart, then an available one, then the
+/// free space. Only an update makes it clickable, to open the window where it installs or restarts.
+fn tray_status(free_gb: Option<u64>, low_space: bool, update: Option<&str>, installed: bool) -> (String, bool) {
+    match (free_gb, update) {
+        (Some(free_gb), _) if low_space => (format!("Low disk space: {free_gb} GB free"), false),
+        _ if installed => ("Restart Sweep to finish updating".to_owned(), true),
+        (_, Some(version)) => (format!("Sweep {version} is available"), true),
+        (Some(free_gb), None) => (format!("{free_gb} GB free"), false),
+        (None, None) => ("Sweep".to_owned(), false),
+    }
+}
+
+/// The disabled first item of the tray menu, updated after each background pass and update check.
+struct TrayStatus(MenuItem<Wry>);
+
+/// The low-space alert and an available update, visible without opening a window: in the menu on
+/// every OS, since Linux trays show no tooltip, and in the tooltip where there is one.
+fn refresh_tray(app: &AppHandle) {
+    let status = read_status().ok();
+    let free_gb = status.as_ref().map(|s| s.free_bytes / GB);
+    let low_space = status.as_ref().is_some_and(|s| s.low_space_alert);
+    let update = app.try_state::<updates::Updates>().and_then(|u| u.available_version());
+    let installed = app.try_state::<updates::Updates>().is_some_and(|u| u.installed_version().is_some());
+    if let Some(item) = app.try_state::<TrayStatus>() {
+        let (label, enabled) = tray_status(free_gb, low_space, update.as_deref(), installed);
+        let _ = item.0.set_text(label);
+        let _ = item.0.set_enabled(enabled);
+    }
+    if let (Some(tray), Some(free_gb)) = (app.tray_by_id(TRAY_ID), free_gb) {
+        let tooltip = if low_space { format!("Sweep: low disk space, {free_gb} GB free") } else { format!("Sweep: {free_gb} GB free") };
+        let _ = tray.set_tooltip(Some(tooltip));
+    }
+}
+
 /// The daemon lives in the tray app rather than in a scheduled console program, so nothing
 /// ever shows a terminal window. A failed pass is retried at the next interval.
 fn background_loop(app: AppHandle) {
+    // The first pass scans for minutes; the free space can be shown at once.
+    refresh_tray(&app);
     loop {
         // A panic inside one pass must not end a loop meant to run for weeks.
         let pass = std::panic::catch_unwind(|| -> CommandResult<u64> {
@@ -415,52 +463,33 @@ fn background_loop(app: AppHandle) {
             *error = background_error(error.take(), &pass);
         }
         let minutes = wait_minutes(pass, || Ok(Config::load(&state()?).map_err(text)?.scan_interval_minutes));
-        // The tray tooltip is the low-space alert: visible without opening a window.
-        if let (Some(tray), Ok(status)) = (app.tray_by_id(TRAY_ID), read_status()) {
-            let free_gb = status.free_bytes / GB;
-            let tooltip =
-                if status.low_space_alert { format!("Sweep: low disk space, {free_gb} GB free") } else { format!("Sweep: {free_gb} GB free") };
-            let _ = tray.set_tooltip(Some(tooltip));
-        }
+        refresh_tray(&app);
         std::thread::sleep(Duration::from_secs(minutes * 60));
     }
 }
 
-const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-const RUN_VALUE: &str = "Sweep";
-/// Passed by the logon entry so the app starts in the tray without showing a window.
-const BACKGROUND_FLAG: &str = "--background";
-
-/// The per-user Run key needs no elevation and no extra dependency; `reg.exe` is addressed by
-/// absolute path so nothing on PATH can stand in for it.
-fn reg(args: &[&str]) -> CommandResult<bool> {
-    let root = std::env::var_os("SystemRoot").ok_or("SystemRoot is not set")?;
-    let exe = std::path::Path::new(&root).join("System32").join("reg.exe");
-    Ok(sweep_core::process::command(exe).args(args).output().map_err(text)?.status.success())
+fn autostart_places(app: &AppHandle) -> CommandResult<autostart::Places> {
+    Ok(autostart::Places { home: app.path().home_dir().map_err(text)?, config_dir: app.path().config_dir().map_err(text)? })
 }
 
 #[tauri::command]
-async fn autostart() -> CommandResult<bool> {
-    blocking(|| reg(&["query", RUN_KEY, "/v", RUN_VALUE])).await
+async fn autostart(app: AppHandle) -> CommandResult<bool> {
+    blocking(move || Ok(autostart::enabled(std::env::consts::OS, &autostart_places(&app)?)?)).await
+}
+
+/// The AppImage runtime exports `APPIMAGE` to every process it starts: a .deb or .rpm copy
+/// launched from an AppImage terminal or editor inherits another program's path.
+fn own_appimage(bundle: Option<BundleType>, appimage: Option<std::ffi::OsString>) -> Option<std::ffi::OsString> {
+    appimage.filter(|_| matches!(bundle, Some(BundleType::AppImage)))
 }
 
 #[tauri::command]
-async fn set_autostart(enabled: bool) -> CommandResult<bool> {
+async fn set_autostart(app: AppHandle, enabled: bool) -> CommandResult<bool> {
     blocking(move || {
-        if enabled {
-            let exe = std::env::current_exe().map_err(text)?;
-            let launch = format!("\"{}\" {BACKGROUND_FLAG}", exe.display());
-            reg(&["add", RUN_KEY, "/v", RUN_VALUE, "/t", "REG_SZ", "/d", &launch, "/f"])?;
-        } else {
-            reg(&["delete", RUN_KEY, "/v", RUN_VALUE, "/f"])?;
-        }
-        // Judged by the state reached rather than the write's exit code: deleting an entry that
-        // is already gone fails, yet leaves exactly what was asked.
-        let present = reg(&["query", RUN_KEY, "/v", RUN_VALUE])?;
-        if present != enabled {
-            return Err("Could not update the Start with Windows entry".into());
-        }
-        Ok(present)
+        let exe = std::env::current_exe().map_err(text)?;
+        let places = autostart_places(&app)?;
+        let appimage = own_appimage(tauri::utils::platform::bundle_type(), std::env::var_os("APPIMAGE"));
+        Ok(autostart::set(std::env::consts::OS, &places, &exe, appimage, enabled)?)
     })
     .await
 }
@@ -498,6 +527,9 @@ async fn ai_opinions(language: String) -> CommandResult<Vec<ai::Opinion>> {
 }
 
 fn open_window(app: &AppHandle) {
+    // A Dock icon and a real menu bar while the window is open, so Cmd+C and Cmd+V work in it.
+    #[cfg(target_os = "macos")]
+    let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.set_focus();
         return;
@@ -512,24 +544,58 @@ fn open_window(app: &AppHandle) {
 }
 
 pub fn run() {
-    tauri::Builder::default()
-        // A second launch (manual start while the logon instance runs) just surfaces the window.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| open_window(app)))
+    let context = tauri::generate_context!();
+    let installable = updates::self_install_supported(std::env::consts::OS, tauri::utils::platform::bundle_type());
+    let updater_key = updates::configured_pubkey(context.config()).filter(|_| installable);
+    // A second launch (manual start while the logon instance runs) just surfaces the window.
+    let builder = tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| open_window(app)));
+    let builder = updates::with_updater(builder, updater_key.as_deref())
+        .manage(updates::Updates::new(updater_key.is_some()))
         .invoke_handler(tauri::generate_handler![
             status, report, history, quarantine, leftovers, config, save_config, clean, restore,
-            purge_run, autostart, set_autostart, ai_key_saved, set_ai_key, clear_ai_key, ai_opinions
-        ])
+            purge_run, autostart, set_autostart, ai_key_saved, set_ai_key, clear_ai_key, ai_opinions,
+            updates::update_status, updates::check_update, updates::install_update, updates::restart_app
+        ]);
+    // Back to a menu bar app with no Dock icon once the window is gone.
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_window_event(|window, event| {
+        if let tauri::WindowEvent::Destroyed = event
+            && window.label() == "main"
+        {
+            let _ = window.app_handle().set_activation_policy(tauri::ActivationPolicy::Accessory);
+        }
+    });
+    builder
         .setup(|app| {
+            // Read first and on every start, so that a marker never waits for a later login.
+            let reopen = updates::take_reopen_marker(State::from_env().as_ref());
+            let background = std::env::args().any(|arg| arg == autostart::BACKGROUND_FLAG) && !reopen;
+            #[cfg(target_os = "macos")]
+            if background {
+                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            }
+            let status = MenuItem::with_id(app, "status", "Sweep", false, None::<&str>)?;
             let open = MenuItem::with_id(app, "open", "Open Sweep", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &quit])?;
-            TrayIconBuilder::with_id(TRAY_ID)
-                .icon(app.default_window_icon().cloned().expect("bundled icon"))
-                .tooltip("Sweep")
+            let menu = Menu::with_items(app, &[&status, &PredefinedMenuItem::separator(app)?, &open, &quit])?;
+            app.manage(TrayStatus(status));
+            let tray = TrayIconBuilder::with_id(TRAY_ID);
+            // The menu bar draws a template from its alpha only, recoloured for light and dark.
+            let tray = if cfg!(target_os = "macos") {
+                tray.icon_templated(Image::from_bytes(include_bytes!("../icons/tray-template@2x.png"))?)
+            } else {
+                tray.icon(app.default_window_icon().cloned().expect("bundled icon"))
+            };
+            tray.tooltip("Sweep")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => open_window(app),
+                    "status" => {
+                        open_window(app);
+                        // An open window may hold the offer hidden by "Later", which this item asks for.
+                        let _ = app.emit_to("main", "show-update", ());
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -539,20 +605,24 @@ pub fn run() {
                     }
                 })
                 .build(app)?;
-            if !std::env::args().any(|arg| arg == BACKGROUND_FLAG) {
+            if !background {
                 open_window(app.handle());
             }
             let handle = app.handle().clone();
             std::thread::spawn(move || background_loop(handle));
+            updates::spawn_checks(app.handle().clone());
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("failed to start Sweep")
-        .run(|_, event| {
-            // Closing the last window must leave the tray icon running.
-            if let RunEvent::ExitRequested { api, code: None, .. } = event {
-                api.prevent_exit();
-            }
+        // Only the macOS Dock reopen needs the handle.
+        .run(|#[cfg_attr(not(target_os = "macos"), allow(unused_variables))] app, event| match event {
+            // Closing the last window must leave the tray icon running. Cmd+Q never gets here: the
+            // app menu's Quit ends the app straight away, as it does any macOS app.
+            RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { .. } => open_window(app),
+            _ => {}
         });
 }
 
@@ -561,8 +631,9 @@ mod tests {
     use sweep_actions::{Entry, Outcome, State, Trigger};
     use sweep_core::candidate::Text;
     use sweep_core::{Action, Candidate, Kind, Verdict};
+    use tauri::utils::config::BundleType;
 
-    use super::{CommandError, background_error, history_row, purge_summary, selection, wait_minutes};
+    use super::{CommandError, background_error, history_row, own_appimage, purge_summary, selection, tray_status, volume, wait_minutes};
 
     fn candidate(label: &str, verdict: Verdict) -> Candidate {
         Candidate {
@@ -674,10 +745,53 @@ mod tests {
     }
 
     #[test]
+    fn the_tray_menu_leads_with_an_update_then_the_free_space() {
+        assert_eq!(tray_status(Some(42), false, None, false), ("42 GB free".to_owned(), false));
+        assert_eq!(tray_status(Some(12), true, None, false), ("Low disk space: 12 GB free".to_owned(), false));
+        assert_eq!(tray_status(Some(42), false, Some("0.8.0"), false), ("Sweep 0.8.0 is available".to_owned(), true));
+        assert_eq!(tray_status(Some(12), true, Some("0.8.0"), false), ("Low disk space: 12 GB free".to_owned(), false));
+        assert_eq!(tray_status(None, false, Some("0.8.0"), false), ("Sweep 0.8.0 is available".to_owned(), true));
+        assert_eq!(tray_status(None, false, None, false), ("Sweep".to_owned(), false));
+        // Installed, waiting for a restart: that comes before a newer offer, never before low space.
+        let restart = ("Restart Sweep to finish updating".to_owned(), true);
+        assert_eq!(tray_status(Some(42), false, None, true), restart);
+        assert_eq!(tray_status(None, false, Some("0.9.0"), true), restart);
+        assert_eq!(tray_status(Some(12), true, None, true), ("Low disk space: 12 GB free".to_owned(), false));
+    }
+
+    #[test]
+    fn the_menu_bar_template_is_drawn_at_both_scales() {
+        for (bytes, size) in [(&include_bytes!("../icons/tray-template.png")[..], 22), (&include_bytes!("../icons/tray-template@2x.png")[..], 44)] {
+            let image = tauri::image::Image::from_bytes(bytes).unwrap();
+            assert_eq!((image.width(), image.height()), (size, size));
+            // A template is drawn from its alpha alone: no colour may be lost on the way.
+            assert!(image.rgba().chunks(4).all(|px| px[..3] == [0, 0, 0] || px[3] == 0));
+        }
+    }
+
+    #[test]
+    fn only_windows_names_a_drive() {
+        assert_eq!(volume("linux", std::path::Path::new("/home/someone")), "");
+        assert_eq!(volume("macos", std::path::Path::new("/Users/someone")), "");
+        #[cfg(windows)]
+        assert_eq!(volume("windows", std::path::Path::new(r"C:\Users\someone")), "C:");
+    }
+
+    #[test]
     fn a_failed_pass_waits_the_configured_interval() {
         assert_eq!(wait_minutes(Ok(60), || panic!("a pass that ran already knows its interval")), 60);
         assert_eq!(wait_minutes(Err("locked".into()), || Ok(120)), 120);
         assert_eq!(wait_minutes(Err("locked".into()), || Err("settings unreadable".into())), 30);
         assert_eq!(wait_minutes(Ok(1), || Ok(1)), 5);
+    }
+
+    #[test]
+    fn only_an_appimage_copy_starts_the_image_named_in_its_environment() {
+        let image = || Some(std::ffi::OsString::from("/home/u/Apps/Other.AppImage"));
+        assert_eq!(own_appimage(Some(BundleType::AppImage), image()), image());
+        for bundle in [Some(BundleType::Deb), Some(BundleType::Rpm), None] {
+            assert_eq!(own_appimage(bundle.clone(), image()), None, "{bundle:?}");
+        }
+        assert_eq!(own_appimage(Some(BundleType::AppImage), None), None);
     }
 }

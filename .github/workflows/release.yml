@@ -29,6 +29,23 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ github.event.workflow_run.head_sha }}
+      # Fails before semantic-release tags or publishes anything: installers built without the
+      # updater key could never update themselves, while the README promises they do. Only
+      # whether the secret is set reaches this step, never its value.
+      - name: Check the updater signing key
+        shell: bash
+        env:
+          HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          pubkey=$(node -p "(require('./app/src-tauri/tauri.conf.json').plugins?.updater?.pubkey || '').trim()")
+          if [ -z "$pubkey" ]; then
+            echo "::error::plugins.updater.pubkey in app/src-tauri/tauri.conf.json is empty: a release would ship installers that can never update themselves"
+            exit 1
+          fi
+          if [ "$HAS_SIGNING_KEY" != "true" ]; then
+            echo "::error::the TAURI_SIGNING_PRIVATE_KEY secret is missing or empty: the updater packages could not be signed"
+            exit 1
+          fi
       - uses: pnpm/action-setup@v4
         with:
           version: 11
@@ -53,35 +70,46 @@ jobs:
             echo "published=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # The binaries are unsigned for now: no code-signing certificate and no Tauri
-  # updater key are configured, so Windows SmartScreen will warn on first run.
-  binaries:
+  # The binaries are unsigned for now: no code-signing certificate is configured, so
+  # Windows SmartScreen and macOS Gatekeeper warn on first run. Updater packages are always
+  # signed: the release job refuses to publish without the updater public key and its secret.
+  cli:
     needs: release
     if: needs.release.outputs.published == 'true'
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            target: universal-apple-darwin
+          # aarch64-unknown-linux-gnu on ubuntu-22.04-arm can be added once the repository
+          # is public: that runner is only free for public repositories.
+    runs-on: ${{ matrix.os }}
     env:
       VERSION: ${{ needs.release.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: v${{ needs.release.outputs.version }}
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: app/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            .
-            app/src-tauri
+          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@v2
       - name: Build the CLI
+        if: runner.os != 'macOS'
         run: cargo build --release --locked -p sweep-cli
+      - name: Build the universal macOS CLI
+        if: runner.os == 'macOS'
+        run: |
+          cargo build --release --locked -p sweep-cli --target aarch64-apple-darwin
+          cargo build --release --locked -p sweep-cli --target x86_64-apple-darwin
+          lipo -create -output sweep target/aarch64-apple-darwin/release/sweep target/x86_64-apple-darwin/release/sweep
       - name: Package and upload the CLI
+        if: runner.os == 'Windows'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -91,14 +119,116 @@ jobs:
           # Same layout as sha256sum, so `sha256sum -c` accepts the file.
           [IO.File]::WriteAllText("$PWD/$name.zip.sha256", "$hash  $name.zip`n")
           gh release upload "v$env:VERSION" "$name.zip" "$name.zip.sha256" --clobber
+      - name: Package and upload the CLI
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET: ${{ matrix.target }}
+          # Keeps macOS tar from adding ._ metadata files to the archive.
+          COPYFILE_DISABLE: '1'
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then cp target/release/sweep sweep; fi
+          name="sweep-v$VERSION-$TARGET"
+          tar czf "$name.tar.gz" sweep LICENSE-MIT LICENSE-APACHE README.md
+          # Bare file name in the checksum file, so `sha256sum -c` accepts it.
+          if command -v sha256sum >/dev/null; then
+            sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          else
+            shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+          fi
+          gh release upload "v$VERSION" "$name.tar.gz" "$name.tar.gz.sha256" --clobber
+
+  installers:
+    needs: release
+    if: needs.release.outputs.published == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            args: ''
+          - os: macos-latest
+            args: '--target universal-apple-darwin'
+          - os: ubuntu-22.04
+            args: ''
+          # ubuntu-22.04-arm (args: '') can be added once the repository is public:
+          # that runner is only free for public repositories.
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v${{ needs.release.outputs.version }}
+      - name: Linux system dependencies
+        if: startsWith(matrix.os, 'ubuntu')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev pkg-config patchelf
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+          key: ${{ matrix.os }}
       - name: Install frontend dependencies
         working-directory: app
         run: pnpm install --frozen-lockfile
-      # Builds the NSIS installer and attaches it to the release created above.
+      # Signed updater packages and latest.json; the release job already checked the public key
+      # and the secret. The flag is injected here rather than committed, so a local `tauri build`
+      # works without the private key.
+      - name: Updater artifacts
+        shell: bash
+        run: |
+          node -e "const fs=require('fs');const f='app/src-tauri/tauri.conf.json';const c=JSON.parse(fs.readFileSync(f,'utf8'));c.bundle.createUpdaterArtifacts=true;fs.writeFileSync(f,JSON.stringify(c,null,2)+'\n')"
+          echo "Updater artifacts enabled"
+      # Builds the installers and attaches them to the release created above.
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: app
           tagName: v${{ needs.release.outputs.version }}
           releaseName: v${{ needs.release.outputs.version }}
+          args: ${{ matrix.args }}
+          # Merges this platform's signed packages into the release's latest.json.
+          includeUpdaterJson: true
+
+  # Each installers job downloads latest.json, merges its platform and uploads it again,
+  # so two jobs finishing together can drop each other's entry. This job checks the result.
+  # To repair a missing platform, re-run the installers job of that platform.
+  updater-manifest:
+    needs: [release, installers]
+    if: always() && needs.release.outputs.published == 'true'
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.release.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v${{ needs.release.outputs.version }}
+      - name: Check latest.json
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release download "v$VERSION" -p latest.json
+          jq '.platforms | keys' latest.json
+          # Unconfirmed keys until the first signed release: a gap only warns for now.
+          # Once the real keys are known, fix this list and turn the warning into an error.
+          # linux-aarch64 joins the list with the ubuntu-22.04-arm rows, once the repository is public.
+          for p in windows-x86_64 darwin-aarch64 darwin-x86_64 linux-x86_64; do
+            if ! jq -e --arg p "$p" '.platforms[$p].url and .platforms[$p].signature' latest.json >/dev/null; then
+              echo "::warning::latest.json has no signed entry for $p"
+            fi
+          done

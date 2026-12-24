@@ -541,4 +541,17 @@
       display: none;
     }
   }
+  /* Beside the icon rail the AI note had some 70px between the count and the total, enough for two words: it takes
+     its own line under them. The top padding keeps the first line where the 36px band centres it. */
+  @media (max-width: 720px) {
+    .group {
+      flex-wrap: wrap;
+      row-gap: 0;
+      padding-block: 8px 6px;
+    }
+    .ai {
+      order: 1;
+      flex-basis: 100%;
+    }
+  }
 </style>

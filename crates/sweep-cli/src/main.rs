@@ -219,7 +219,8 @@ fn main() -> Result<()> {
             println!("# MCP server for Claude Code (read-only tools)\nclaude mcp add sweep -- \"{exe}\" mcp\n");
             println!("# Low-disk warning at session start: add to the hooks section of your Claude Code settings\n{{ \"hooks\": {{ \"SessionStart\": [{{ \"hooks\": [{{ \"type\": \"command\", \"command\": \"\\\"{}\\\" hook\" }}] }}] }} }}\n", exe.to_string().replace('\\', "\\\\"));
             println!("# Optional: when a session ends, remove its worktree if every gate passes (clean, commits kept elsewhere, unused).\n# This one changes the disk, journaled like any clean: add it only if you want that.\n{{ \"hooks\": {{ \"SessionEnd\": [{{ \"hooks\": [{{ \"type\": \"command\", \"command\": \"\\\"{}\\\" session-end\", \"timeout\": 10 }}] }}] }} }}\n", exe.to_string().replace('\\', "\\\\"));
-            println!("# Background scans: the Sweep desktop app runs them from the tray and never opens a terminal.\n# To start it at logon, open the app, go to Settings and turn on \"Start with Windows\".");
+            let (switch, place) = startup_switch(std::env::consts::OS);
+            println!("# Background scans: the Sweep desktop app runs them from the {place} and never opens a terminal.\n# To start it at logon, open the app, go to Settings and turn on \"{switch}\".");
         }
         Command::Config => {
             let state = state()?;
@@ -365,6 +366,15 @@ fn print_entries(entries: &[Entry]) {
     }
 }
 
+/// The app's start-at-login switch as Settings names it on `os`, and where its icon lives.
+fn startup_switch(os: &str) -> (&'static str, &'static str) {
+    match os {
+        "windows" => ("Start with Windows", "tray"),
+        "macos" => ("Open at login", "menu bar"),
+        _ => ("Start at login", "tray"),
+    }
+}
+
 fn human(bytes: u64) -> String {
     const GB: f64 = 1024.0 * 1024.0 * 1024.0;
     let b = bytes as f64;
@@ -403,5 +413,12 @@ mod tests {
     fn formats_utc_timestamps() {
         assert_eq!(super::utc(0), "1970-01-01 00:00Z");
         assert_eq!(super::utc(1_797_505_800_000), "2026-12-17 11:10Z");
+    }
+
+    #[test]
+    fn install_names_the_startup_switch_of_each_os() {
+        assert_eq!(super::startup_switch("windows"), ("Start with Windows", "tray"));
+        assert_eq!(super::startup_switch("macos"), ("Open at login", "menu bar"));
+        assert_eq!(super::startup_switch("linux"), ("Start at login", "tray"));
     }
 }

@@ -1,321 +1,1519 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>sweep: reclaim disk space left by coding agents on Windows</title>
-  <meta name="description" content="sweep finds the caches, stale worktrees and virtual disks that AI coding agents and dev tools leave on a Windows 11 machine, and only calls an item safe after checking that nothing would be lost.">
-  <meta name="color-scheme" content="light dark">
-  <link rel="icon" href="favicon.svg" type="image/svg+xml">
-  <meta property="og:type" content="website">
-  <meta property="og:title" content="sweep: reclaim disk space left by coding agents on Windows">
-  <meta property="og:description" content="Finds caches, stale worktrees and virtual disks. Nothing is called safe until every check passes, and nothing is deleted directly.">
-  <meta property="og:image" content="og-image.png">
-  <meta name="twitter:card" content="summary_large_image">
-  <link rel="stylesheet" href="styles.css">
+<meta charset="utf-8">
+<title>sweep · reclaim the disk space coding agents leave behind</title>
+<meta name="claude:search" content="Landing page for sweep, a free local disk cleaner for machines running coding agents such as Claude Code, Codex and Cursor. It replays one run on a sample machine from scan to plan to apply, lists where sweep looks and what it may do, the ten checks before a worktree goes and the six before a build folder moves, the journal’s own reasons for a skip or failure, the commands sweep runs to free space, what leaves the machine, every default and fixed value, current limits and the installers for Windows, macOS and Linux.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#fcfcfb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#161615" media="(prefers-color-scheme: dark)">
+<meta name="description" content="sweep finds the caches, stale worktrees and build folders that coding agents leave behind, proves nothing would be lost before it calls anything safe, and works only through each tool’s own cleaner, git, a quarantine you can undo, or on Windows a Docker disk compaction you approve by name. Windows, macOS and Linux. No account.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="sweep · reclaim the disk space coding agents leave behind">
+<meta property="og:description" content="Finds the caches, stale worktrees and build folders coding agents leave behind. Nothing is called safe until every check passes, and nothing is deleted directly. Windows, macOS and Linux.">
+<meta property="og:image" content="https://sweep-zeta-beige.vercel.app/og-image.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23111110'/%3E%3Cpath d='M8 10.5h16M8 16h11M8 21.5h6' stroke='%23ededea' stroke-width='2.75' stroke-linecap='round'/%3E%3Ccircle cx='23' cy='21.5' r='1.7' fill='%236aa8ff'/%3E%3C/svg%3E">
+<!-- Font preloads are fetched in CORS mode, so without crossorigin the face would be downloaded twice. -->
+<link rel="preload" as="font" type="font/woff2" href="fonts/geist-latin-wght-normal.woff2" crossorigin>
+<script>
+  // Set before first paint so revealed elements never flash. If the page script never
+  // confirms it is running, motion is dropped again so nothing stays hidden.
+  (function () {
+    var d = document.documentElement;
+    if (matchMedia('(prefers-reduced-motion: no-preference)').matches && 'IntersectionObserver' in window) {
+      d.classList.add('motion');
+      setTimeout(function () { if (!('ready' in d.dataset)) d.classList.remove('motion'); }, 3000);
+    }
+    // A theme forced on the page wins over the system one for the browser bar too, even when the
+    // attribute arrives after the first paint.
+    var sync = function () { var t = d.getAttribute('data-theme'); document.querySelectorAll('meta[name="theme-color"]').forEach(function (m, i) { if (t) { m.removeAttribute('media'); m.content = t === 'dark' ? '#161615' : '#fcfcfb'; } else { m.media = '(prefers-color-scheme: ' + (i ? 'dark' : 'light') + ')'; m.content = i ? '#161615' : '#fcfcfb'; } }); };
+    sync(); new MutationObserver(sync).observe(d, { attributes: true, attributeFilter: ['data-theme'] });
+  })();
+</script>
+<style>
+/* sweep — "one run". The page follows a single run on a single sample machine, the same
+   one the app screenshot shows: what the scan found, what the dry run plans, what --apply
+   measured, what the journal kept. Colour means a verdict and nothing else: blue safe,
+   amber review, grey keep; buttons and links stay in ink, and only the focus ring keeps the
+   accent. Rows are separated by hairlines; there are no cards. The dark
+   panels (the run, the terminals, the band, the footer) use one black per theme. */
+
+/* Geist and Geist Mono are served from this site (SIL OFL 1.1, licences in fonts/), so a visit
+   asks no font host for anything. Latin subset only: the page uses no other script, and a glyph
+   outside the range, like ≤, falls through to the fallbacks below. Swap keeps the text readable
+   while the files load or if they never do. */
+@font-face { font-family: "Geist"; font-style: normal; font-weight: 100 900; font-display: swap; src: url("fonts/geist-latin-wght-normal.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Geist Mono"; font-style: normal; font-weight: 100 900; font-display: swap; src: url("fonts/geist-mono-latin-wght-normal.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+
+/* Local faces reshaped to Geist, so the swap moves nothing. Ascent 1005, descent 295 and no
+   line gap come from Geist's own tables (hhea = OS/2 typo, USE_TYPO_METRICS set), divided by
+   size-adjust. The width ratios are this page's prose set in each face by the browser, kerning
+   and ss01 included: the bare advance tables read about 2% wider than the text renders.
+   Liberation Sans and Arimo share Arial's advances, so the same overrides hold on Linux. */
+@font-face { font-family: "Geist Fallback"; src: local("Arial"), local("ArialMT"), local("Liberation Sans"), local("LiberationSans"), local("Arimo"); font-weight: 100 450; size-adjust: 102.04%; ascent-override: 98.49%; descent-override: 28.91%; line-gap-override: 0%; }
+@font-face { font-family: "Geist Fallback"; src: local("Arial"), local("ArialMT"), local("Liberation Sans"), local("LiberationSans"), local("Arimo"); font-weight: 451 550; size-adjust: 104.35%; ascent-override: 96.31%; descent-override: 28.27%; line-gap-override: 0%; }
+@font-face { font-family: "Geist Fallback"; src: local("Arial Bold"), local("Arial-BoldMT"), local("Liberation Sans Bold"), local("LiberationSans-Bold"), local("Arimo Bold"), local("Arimo-Bold"); font-weight: 551 900; size-adjust: 99.34%; ascent-override: 101.17%; descent-override: 29.70%; line-gap-override: 0%; }
+@font-face { font-family: "Geist Mono Fallback"; src: local("Cascadia Mono"), local("CascadiaMono-Regular"); size-adjust: 102.4%; ascent-override: 98.14%; descent-override: 28.81%; line-gap-override: 0%; }
+/* Menlo shares DejaVu Sans Mono's advances (1233/2048); Liberation Mono has Geist Mono's width. */
+@font-face { font-family: "Geist Mono Fallback 2"; src: local("Menlo"), local("Menlo-Regular"), local("DejaVu Sans Mono"), local("DejaVuSansMono"); size-adjust: 99.67%; ascent-override: 100.83%; descent-override: 29.6%; line-gap-override: 0%; }
+@font-face { font-family: "Geist Mono Fallback 3"; src: local("Liberation Mono"), local("LiberationMono-Regular"); size-adjust: 100%; ascent-override: 100.5%; descent-override: 29.5%; line-gap-override: 0%; }
+
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#fcfcfb, #161615);
+  --bg-2: light-dark(#f3f3f1, #1e1e1d);
+  --ink: light-dark(#1a1a18, #ededea);
+  --ink-2: light-dark(#4a4a46, #b1b1ab);
+  --ink-3: light-dark(#696964, #97978f);
+  --rule: light-dark(#e4e4e0, #2b2b29);
+  --rule-2: light-dark(#d0d0cb, #3b3b38);
+  --accent: light-dark(#0a66d8, #6aa8ff);
+  --accent-hover: light-dark(#0857b8, #8fbdff);
+  --accent-tint: light-dark(#e8f0fb, #1b2a3f);
+  --review: light-dark(#946000, #f0b429);
+  --review-tint: light-dark(#fbf1dc, #33280f);
+  --keep-tint: light-dark(#ececea, #262624);
+
+  /* Panels are dark in both themes, so their tokens never go through light-dark(): inside a
+     color-scheme:dark scope it would always pick the dark side. Each theme sets them below. */
+  --panel: #111110;
+  --panel-2: #1c1c1b;
+  --panel-3: #262624;
+  --panel-ink: #ededea;
+  --panel-ink-2: #b1b1ab;
+  --panel-ink-3: #8f8f88;
+  --panel-rule: #2e2e2b;
+  --panel-edge: rgb(255 255 255 / .08);
+  --panel-line: transparent;
+  --panel-accent: #6aa8ff;
+  --panel-review: #f0b429;
+  --panel-other: #6e6e68;
+  --shadow-panel: 0 24px 48px -32px rgb(26 26 24 / .4), 0 1px 2px rgb(26 26 24 / .12);
+  --brand-ring: transparent;
+
+  --font: "Geist", "Geist Fallback", ui-sans-serif, system-ui, sans-serif;
+  --mono: "Geist Mono", "Geist Mono Fallback", "Geist Mono Fallback 2", "Geist Mono Fallback 3", ui-monospace, "Cascadia Mono", Menlo, monospace;
+  --step--1: 0.8125rem;
+  --step-0: 1.0625rem;
+  --step-1: 1.25rem;
+  --step-3: clamp(1.9rem, 1.35rem + 2.1vw, 2.75rem);
+  --step-4: clamp(2.45rem, 1.3rem + 3.3vw, 3.75rem);
+  --space-2: 1rem; --space-3: 1.5rem; --space-4: 2.5rem; --space-5: 4rem;
+  --space-6: clamp(4.5rem, 3rem + 4.5vw, 6.75rem);
+  --wrap: 76rem;
+  --gutter: clamp(1.15rem, 4vw, 3rem);
+  --measure: 38rem;
+  --radius: 8px;
+  --radius-panel: 12px;
+  --ease: cubic-bezier(.2, .7, .2, 1);
+  --header-h: 3.75rem;
+}
+/* Engines without light-dark() (Safari before 17.5) would drop every colour token: they get each
+   theme spelled out, so a dark page never pairs a light background with the dark screenshots. */
+@supports not (color: light-dark(#000, #fff)) {
+  :root { color-scheme: light; --bg: #fcfcfb; --bg-2: #f3f3f1; --ink: #1a1a18; --ink-2: #4a4a46; --ink-3: #696964; --rule: #e4e4e0; --rule-2: #d0d0cb; --accent: #0a66d8; --accent-hover: #0857b8; --accent-tint: #e8f0fb; --review: #946000; --review-tint: #fbf1dc; --keep-tint: #ececea; }
+  :root[data-theme="dark"] { --bg: #161615; --bg-2: #1e1e1d; --ink: #ededea; --ink-2: #b1b1ab; --ink-3: #97978f; --rule: #2b2b29; --rule-2: #3b3b38; --accent: #6aa8ff; --accent-hover: #8fbdff; --accent-tint: #1b2a3f; --review: #f0b429; --review-tint: #33280f; --keep-tint: #262624; }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { color-scheme: dark; --bg: #161615; --bg-2: #1e1e1d; --ink: #ededea; --ink-2: #b1b1ab; --ink-3: #97978f; --rule: #2b2b29; --rule-2: #3b3b38; --accent: #6aa8ff; --accent-hover: #8fbdff; --accent-tint: #1b2a3f; --review: #f0b429; --review-tint: #33280f; --keep-tint: #262624; } }
+  /* The frame's own outline uses light-dark() and is dropped whole by these engines. */
+  .frame { outline: 1px solid rgb(128 128 128 / .18); }
+  /* These zones swap --ink for the panel's light ink: the light tint under it would hide a selection. */
+  .band, footer, header.top.on-panel { --accent-tint: #1b2a3f; }
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --panel: #0a0a09; --panel-2: #1c1c1b; --panel-edge: rgb(255 255 255 / .11); --panel-line: #2b2b29;
+  --shadow-panel: 0 24px 48px -32px rgb(0 0 0 / .7), 0 1px 2px rgb(0 0 0 / .4); --brand-ring: #3b3b38;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --panel: #0a0a09; --panel-2: #1c1c1b; --panel-edge: rgb(255 255 255 / .11); --panel-line: #2b2b29;
+    --shadow-panel: 0 24px 48px -32px rgb(0 0 0 / .7), 0 1px 2px rgb(0 0 0 / .4); --brand-ring: #3b3b38;
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; scroll-padding-top: calc(var(--header-h) + 1rem); }
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 400 var(--step-0)/1.6 var(--font); font-feature-settings: "ss01"; -webkit-font-smoothing: antialiased; overflow-x: clip; }
+img, svg { display: block; max-width: 100%; }
+figure { margin: 0; }
+h1, h2, h3, h4 { margin: 0; font-weight: 600; text-wrap: balance; }
+h2 { font-size: var(--step-3); line-height: 1.06; letter-spacing: -0.03em; }
+h3, h4 { font-size: 1.08rem; letter-spacing: -0.01em; }
+/* Titles that open a block of several rows: one step above body text, not just bolder. */
+.never-title, .fixed-head h3, .install-side h3, table.data caption, .files .group { font-size: var(--step-1); letter-spacing: -0.015em; line-height: 1.3; }
+p { margin: 0; text-wrap: pretty; }
+/* The longhand leaves text-wrap-mode alone, so nowrap cells keep their single line. */
+td, th, li, figcaption { text-wrap-style: pretty; }
+ul, ol, dl, dd { margin: 0; padding: 0; }
+li { list-style: none; }
+/* .88em compounds with small parents: the floor keeps every code run at 13px or more. */
+code, kbd, var { font-family: var(--mono); font-size: max(.8125rem, .88em); font-feature-settings: "calt" 0; font-style: normal; }
+:where(.inventory, .never, .points, .limits-list, .first-run, .lead, .side-note, .gates, .facts-list, .register td, .fixed td, .install-side p) code { white-space: nowrap; }
+/* One short code that would otherwise break at its hyphen or space, where its column wraps code. */
+.nw { white-space: nowrap; }
+a { color: inherit; text-decoration-line: underline; text-decoration-thickness: 1px; text-decoration-color: color-mix(in srgb, var(--ink) 35%, transparent); text-underline-offset: .22em; transition: text-decoration-color .2s; }
+a:hover { text-decoration-color: var(--ink); text-decoration-thickness: 2px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 3px; }
+::selection { background: var(--accent-tint); color: var(--ink); }
+.skip { position: absolute; left: var(--gutter); top: -4rem; z-index: 50; background: var(--ink); color: var(--bg); padding: .7rem 1rem; border-radius: var(--radius); text-decoration: none; }
+.skip:focus { top: .75rem; }
+.vh { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+.wrap { width: min(100% - 2 * var(--gutter), var(--wrap)); margin-inline: auto; }
+.grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); column-gap: var(--space-3); }
+.grid > * { min-width: 0; }
+.section { padding-block: var(--space-6); border-top: 1px solid var(--rule); }
+.section.ref { padding-block: var(--space-5); }
+.lead { margin-top: var(--space-2); max-width: var(--measure); color: var(--ink-2); font-size: clamp(1.125rem, 1rem + .5vw, 1.25rem); line-height: 1.5; }
+.head { grid-column: 1 / span 7; }
+/* The real command behind a section's content, drawn as the app screens' selected tab, a label
+   in the page's own colours rather than a dark pill that would read as a button. */
+.cmd-tag { grid-column: 9 / -1; grid-row: 1; align-self: end; justify-self: end; }
+.cmd-tag code { display: inline-flex; align-items: center; min-height: 2rem; padding: 0 .75rem; border-radius: 6px; background: var(--bg-2); color: var(--ink); font-size: var(--step--1); box-shadow: inset 0 0 0 1px var(--rule), inset 0 -2px 0 var(--ink); }
+/* A flex box drops the source space after the prompt sign: the margin stands in for it. */
+.cmd-tag .p { color: var(--ink-3); margin-right: .6em; }
+@media (max-width: 60rem) { .cmd-tag { grid-column: 1 / -1; grid-row: auto; justify-self: start; margin-top: var(--space-3); } }
+.split-l { grid-column: 1 / span 5; }
+.split-r { grid-column: 7 / -1; }
+@media (min-width: 60.01rem) and (min-height: 40rem) { .stick { align-self: start; position: sticky; top: calc(var(--header-h) + 2rem); } }
+@media (max-width: 60rem) { .head, .split-l, .split-r { grid-column: 1 / -1; } .split-r { margin-top: var(--space-4); } }
+.ruled { border-top: 1px solid var(--rule-2); }
+/* Its own grid, so that a sticky column stops at the end of its pair instead of sliding over
+   what follows in the section. */
+.sub { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); grid-template-columns: subgrid; column-gap: var(--space-3); }
+.sub > * { min-width: 0; }
+
+/* Verdict chips */
+.v { display: inline-block; font-family: var(--mono); font-size: var(--step--1); line-height: 1; padding: .3rem .45rem; border-radius: 4px; font-weight: 500; white-space: nowrap; }
+.v.safe { color: var(--accent); background: var(--accent-tint); }
+.v.review { color: var(--review); background: var(--review-tint); }
+.v.keep { color: var(--ink-2); background: var(--keep-tint); }
+
+/* Header */
+.sentinel { position: absolute; top: 0; height: 1px; width: 1px; }
+/* Opaque: a translucent bar smeared the dark panels into grey behind the navigation. */
+header.top { position: sticky; top: 0; z-index: 20; height: var(--header-h); background: var(--bg); border-bottom: 1px solid transparent; transition: border-color .25s, background-color .25s, color .25s; }
+header.top.scrolled { border-bottom-color: var(--rule); }
+header.top.on-panel { --bg: var(--panel); --ink: var(--panel-ink); --ink-2: var(--panel-ink-2); --rule: var(--panel-rule); --rule-2: #4a4a46; --brand-ring: #3b3b38; color: var(--panel-ink); color-scheme: dark; }
+header.top .wrap { height: 100%; display: flex; align-items: center; gap: var(--space-3); }
+.brand { display: inline-flex; align-items: center; gap: .55rem; min-height: 44px; text-decoration: none; font-weight: 650; font-size: 1.12rem; letter-spacing: -0.02em; margin-right: auto; }
+.brand svg { width: 26px; height: 26px; border-radius: 6px; box-shadow: 0 0 0 1px var(--brand-ring); }
+/* The space between links is their own padding, so every label sits the same distance from the
+   next whatever its width, and a short one still makes a 44px target. */
+nav.links { display: flex; align-items: center; gap: .5rem; font-size: .95rem; }
+nav.links a { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; text-decoration: none; color: var(--ink-2); transition: color .2s; }
+nav.links a.anchor { padding-inline: .55rem; }
+nav.links a:hover, nav.links a[aria-current] { color: var(--ink); text-decoration: underline 1px var(--ink); text-underline-offset: .4em; }
+nav.links a.pill { margin-left: .55rem; color: var(--ink); border: 1px solid var(--rule-2); border-radius: 999px; padding: 0 1.05rem; transition: background-color .2s, color .2s, border-color .2s; }
+/* The fill alone is about 1.1:1 and vanishes in high contrast: the ink border and the underline carry the state. */
+nav.links a.pill[aria-current] { background: var(--bg-2); border-color: var(--ink); text-underline-offset: .3em; }
+nav.links a.pill:hover { background: var(--ink); color: var(--bg); border-color: var(--ink); text-decoration: none; }
+@media (max-width: 60rem) { nav.links { gap: 0; } }
+@media (max-width: 42rem) { nav.links .anchor { display: none; } }
+
+/* Hero: the copy takes five columns, the run seven. */
+/* Tight on top, so the run's last line, what it freed, shows above the fold at 1440×900. */
+.hero { padding-block: clamp(1.75rem, .5rem + 2vw, 2.25rem) var(--space-6); }
+.hero .grid { align-items: start; row-gap: var(--space-5); }
+.hero-copy { grid-column: 1 / span 6; }
+.hero-art { grid-column: 7 / -1; }
+@media (min-width: 75rem) { .hero-copy { grid-column: 1 / span 5; } .hero-art { grid-column: 6 / -1; } }
+/* The copy sits on the middle of the run, which keeps one height on all three steps. */
+@media (min-width: 64.01rem) { .hero .grid { align-items: center; } }
+@media (max-width: 64rem) { .hero-copy, .hero-art { grid-column: 1 / -1; } .hero-copy { max-width: 44rem; } }
+.hero h1 { font-size: var(--step-4); line-height: 1.02; letter-spacing: -0.04em; }
+.hero .lead { margin-top: var(--space-3); max-width: 34rem; }
+@media (max-width: 30rem) {
+  .hero .lead { font-size: var(--step-0); }
+  /* Brings the run's first row above the fold on a phone. */
+  .hero .grid { row-gap: var(--space-4); }
+  .hero .actions { margin-top: var(--space-3); }
+}
+.actions { margin-top: var(--space-4); display: flex; flex-wrap: wrap; align-items: center; gap: .75rem var(--space-3); }
+.btn { display: inline-flex; align-items: center; gap: .6rem; min-height: 48px; padding: .75rem 1.25rem; border-radius: var(--radius); background: var(--ink); color: var(--bg); font-weight: 600; font-size: 1.02rem; text-decoration: none; box-shadow: inset 0 1px 0 rgb(255 255 255 / .12), 0 1px 2px rgb(0 0 0 / .18); transition: background-color .2s, transform .2s var(--ease); }
+.btn:hover { background: color-mix(in srgb, var(--ink) 82%, var(--bg)); transform: translateY(-1px); }
+.btn:active { transform: translateY(1px); }
+.btn svg { width: 18px; height: 18px; }
+.btn-meta { flex-basis: 100%; min-height: 1.5em; font-family: var(--mono); font-size: var(--step--1); color: var(--ink-3); }
+
+/* The run: one scan, its dry run and its --apply, on the sample machine. Every part that
+   changes between steps keeps the space of its largest variant, so the panel never resizes. */
+.run { container-type: inline-size; background: var(--panel); color: var(--panel-ink); border-radius: var(--radius-panel); box-shadow: var(--shadow-panel), inset 0 0 0 1px var(--panel-edge); overflow: hidden; font-size: .95rem; color-scheme: dark; }
+.run-bar { display: flex; align-items: center; gap: .5rem; padding: .3rem .5rem; border-bottom: 1px solid var(--panel-rule); }
+.run-tabs { position: relative; display: flex; gap: .25rem; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.run-tabs button { all: unset; box-sizing: border-box; position: relative; display: inline-flex; align-items: center; min-height: 44px; padding: 0 .75rem; border-radius: 6px; font: 500 var(--step--1)/1 var(--mono); color: var(--panel-ink-3); white-space: nowrap; cursor: pointer; transition: color .2s, background-color .2s; }
+.run-tabs button:hover { color: var(--panel-ink); }
+/* The fill alone is under 3:1 against its neighbours: an ink bar marks the selected tab. */
+.run-tabs button[aria-selected="true"] { color: var(--panel-ink); background: var(--panel-3); box-shadow: inset 0 -2px 0 var(--panel-ink); }
+.run-tabs button:focus-visible { outline: 2px solid var(--panel-accent); outline-offset: -2px; }
+.run-tabs .p { color: var(--panel-ink-3); margin-right: .45em; }
+.run-tabs .pre { margin-right: .55em; }
+.run.playing .run-tabs button[aria-selected="true"]::after { content: ""; position: absolute; left: .75rem; right: .75rem; bottom: 7px; height: 1px; background: var(--panel-ink-3); transform-origin: left; animation: dwell 1.8s linear both; }
+@keyframes dwell { from { transform: scaleX(0); } }
+.run-note { margin-left: auto; padding-right: .6rem; font: 400 var(--step--1)/1 var(--mono); color: var(--panel-ink-3); white-space: nowrap; }
+.run-cmd { display: none; padding-left: .55rem; font: 500 var(--step--1)/1 var(--mono); color: var(--panel-ink-2); }
+@container (max-width: 41.5rem) { .run-note { display: none; } }
+/* A narrow panel cannot hold three "sweep ..." tabs: "sweep" is written once before them, and
+   stays in each tab's accessible name. The prompt sign goes, since a tab is not a prompt.
+   The full tabs need about 28.1rem of panel, hence a wider threshold than the rows'. */
+@container (max-width: 28.5rem) {
+  .run-tabs .p { display: none; }
+  .run-cmd { display: inline; }
+  .run-tabs .pre { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .run-tabs button { padding: 0 .6rem; }
+}
+#app-panel:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#run-panel:focus-visible { outline: 2px solid var(--panel-accent); outline-offset: -2px; border-radius: 0 0 var(--radius-panel) var(--radius-panel); }
+.run [data-at] { visibility: hidden; }
+.run[data-step="scan"] [data-at~="scan"], .run[data-step="plan"] [data-at~="plan"], .run[data-step="apply"] [data-at~="apply"] { visibility: visible; }
+.stack { display: inline-grid; }
+.stack > * { grid-area: 1 / 1; }
+.disk { padding: 1rem 1.15rem .9rem; border-bottom: 1px solid var(--panel-rule); }
+.disk-top { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; margin-bottom: .6rem; }
+.disk-top strong { font-weight: 600; letter-spacing: -0.01em; }
+.disk-top .stack { color: var(--panel-ink-2); font-family: var(--mono); font-size: var(--step--1); font-variant-numeric: tabular-nums; text-align: right; }
+.meter { display: flex; height: 12px; border-radius: 4px; background: var(--panel-2); overflow: hidden; box-shadow: inset 0 0 0 1px var(--panel-rule); }
+.meter i { display: block; height: 100%; }
+.meter .other { width: 56.1%; background: var(--panel-other); }
+.meter .rev { width: 20%; background: var(--panel-review); }
+.meter .safe { width: 7.6%; background: var(--panel-accent); }
+.meter .gone { width: 2.5%; background: var(--panel-accent); border-radius: 0; transition: background-color .9s var(--ease) .2s, box-shadow .9s var(--ease) .2s; }
+.run[data-step="apply"] .meter .gone { background: transparent; box-shadow: inset 0 0 0 1.5px var(--panel-accent); border-radius: 2px; }
+.legend { display: flex; flex-wrap: wrap; gap: .25rem 1.1rem; margin-top: .6rem; font-family: var(--mono); font-size: var(--step--1); color: var(--panel-ink-2); font-variant-numeric: tabular-nums; }
+.legend > span { display: inline-flex; align-items: center; gap: .45rem; }
+.sw { display: block; flex: none; width: 8px; height: 8px; border-radius: 2px; }
+.sw-other { background: var(--panel-other); }
+.sw-rev { background: var(--panel-review); }
+.sw-safe { background: var(--panel-accent); }
+.sw-free { background: var(--panel-2); box-shadow: inset 0 0 0 1px #6e6e68; }
+.sw-freed { box-shadow: inset 0 0 0 1.5px var(--panel-accent); }
+.rows { padding: .25rem 0 .15rem; }
+.row { display: grid; grid-template-columns: 5.4rem 4.2rem minmax(0, 1fr); align-items: baseline; gap: .85rem; padding: .45rem 1.15rem; line-height: 1.5; }
+/* Desktop: a little tighter, so the panel's bottom edge and radius show at 1440×900. */
+@media (min-width: 64.01rem) { .row { padding-block: .375rem; } }
+.row .v { justify-self: start; }
+.row + .row { border-top: 1px solid rgb(255 255 255 / .05); }
+.row .size { font-family: var(--mono); font-size: .86rem; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.row .size small { color: var(--panel-ink-3); font-size: inherit; }
+.row b { font-weight: 500; }
+.what { display: grid; }
+.what > b { grid-area: 1 / 1; }
+.what > .note { grid-area: 2 / 1; margin-top: .12rem; color: var(--panel-ink-3); font-size: .84rem; line-height: 1.45; }
+.what > .note code { color: var(--panel-ink-2); font-size: .82rem; }
+.what > .note.done { color: var(--panel-accent); }
+.what > .note.skipped { color: var(--panel-ink); }
+.run .v.safe { color: var(--panel-accent); background: #1b2a3f; }
+.run .v.review { color: var(--panel-review); background: #33280f; }
+.run .v.keep { color: var(--panel-ink-2); background: var(--panel-3); }
+/* At --apply, rows that did not run step back by colour, never by opacity: they stay readable. */
+.run[data-step="apply"] .row:not(.ran) :is(b, .size, .size small) { color: var(--panel-ink-3); }
+.run[data-step="apply"] .row:not(.ran) .v { color: var(--panel-ink-3); background: var(--panel-2); box-shadow: inset 0 0 0 1px var(--panel-rule); }
+.run-more { padding: .5rem 1.15rem .6rem; color: var(--panel-ink-3); font-size: .84rem; border-top: 1px solid rgb(255 255 255 / .05); }
+.run-foot { display: flex; justify-content: space-between; align-items: baseline; gap: .4rem 1rem; flex-wrap: wrap; padding: .75rem 1.15rem; border-top: 1px solid var(--panel-rule); background: var(--panel-2); font-size: .95rem; color: var(--panel-ink-2); }
+.run-foot strong { color: var(--panel-ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.run-foot > .stack:first-child [data-at="apply"] strong { color: var(--panel-accent); }
+.run-foot code { color: var(--panel-ink); }
+/* Right-aligned only while both stacks share one line (about 33rem of panel); wrapped, it starts at the left. */
+@container (min-width: 34rem) { .run-foot > .stack:last-child { justify-items: end; text-align: right; } }
+@container (max-width: 27rem) {
+  /* The second row takes the note's extra height, so the chip sits right under the size on every row. */
+  .row { grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto 1fr; row-gap: .3rem; }
+  .row .what { grid-column: 1; grid-row: 1 / span 2; }
+  .row .size { grid-column: 2; grid-row: 1; }
+  .row .v { grid-column: 2; grid-row: 2; justify-self: end; }
+}
+html.motion .run[data-step="apply"] .row.ran .note.done { animation: settle .6s var(--ease) both; }
+@keyframes settle { from { opacity: 0; transform: translateY(4px); } }
+
+/* Inventory: the action column starts on grid column 7, like every right-hand column.
+   Plain percentages: Chromium drops a calc() mixing % and length on a table column. 51% is
+   where column 7 starts, (width + gap) / 2, within a few pixels at every width. */
+.inventory { grid-column: 1 / -1; margin-top: var(--space-5); width: 100%; border-collapse: collapse; }
+.inventory thead th { text-align: left; font-size: var(--step--1); font-weight: 500; color: var(--ink-3); padding: 0 1rem .7rem 0; border-bottom: 1px solid var(--rule-2); }
+.inventory tbody th, .inventory td { text-align: left; vertical-align: baseline; padding: 1.05rem 1rem 1.05rem 0; border-bottom: 1px solid var(--rule); }
+.inventory tbody th { font-weight: 400; }
+.inventory tbody th b { display: block; font-weight: 600; }
+.inventory tbody th > span { display: block; margin-top: .1rem; color: var(--ink-2); font-size: .95rem; }
+.inventory td:last-child { color: var(--ink-2); }
+.inventory .os { display: inline-block; margin-left: 0; font-family: var(--mono); font-size: var(--step--1); font-weight: 500; color: var(--ink-3); }
+.chips { display: flex; flex-direction: column; align-items: flex-start; gap: .35rem; }
+@media (min-width: 46.01rem) {
+  .inventory { table-layout: fixed; }
+  .inventory thead th:nth-child(1) { width: 34%; }
+  .inventory thead th:nth-child(2) { width: 17%; }
+}
+/* Tablet: the grid alignment is gone, so the verdict column shrinks to its chips and the description gets the room. */
+@media (min-width: 46.01rem) and (max-width: 60rem) {
+  .inventory thead th:nth-child(1) { width: 44%; }
+  .inventory thead th:nth-child(2) { width: 6.5rem; }
+}
+@media (max-width: 46rem) {
+  .inventory thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .inventory, .inventory tbody, .inventory tr, .inventory th, .inventory td { display: block; width: auto; }
+  .inventory tbody { border-top: 1px solid var(--rule-2); }
+  .inventory tr { padding: 1rem 0; border-bottom: 1px solid var(--rule); }
+  .inventory tbody th, .inventory td { border: 0; padding: .25rem 0; }
+  .chips { flex-direction: row; }
+}
+
+/* Checks */
+.gates li { display: grid; grid-template-columns: 2.2rem minmax(0, 1fr) auto; gap: .9rem; align-items: baseline; padding: .95rem 0; border-bottom: 1px solid var(--rule); }
+.gates .n { font-family: var(--mono); font-size: var(--step--1); color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.gate-note { display: block; margin-top: .35rem; color: var(--ink-3); font-size: .92rem; line-height: 1.5; }
+.gates-all { display: grid; grid-template-columns: 2.2rem minmax(0, 1fr) auto; gap: .9rem; align-items: baseline; padding: 1.1rem 0 0; font-weight: 600; }
+.gates-all span:first-child { grid-column: 2; }
+/* A sentence with no chip after it: semibold made it the heaviest line of its list. */
+.gates-all:not(:has(.v)) { font-weight: 500; }
+.note-after { margin-top: var(--space-3); color: var(--ink-2); max-width: 30rem; }
+/* The build-folder checks are a pair of their own, so the worktree note never sits beside them. */
+.build-sub { margin-top: var(--space-5); }
+@media (max-width: 30rem) { .gates li, .gates-all { grid-template-columns: 1.6rem minmax(0, 1fr) auto; gap: .7rem; } }
+/* The page's gutter, so each item starts on a grid column; the rule sits in the middle of the gutter. */
+.never { grid-column: 1 / -1; margin-top: var(--space-5); display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: var(--space-3); }
+.never-title { grid-column: 1 / -1; padding-bottom: .8rem; border-bottom: 1px solid var(--rule-2); }
+.never-item { position: relative; padding: 1.1rem 0 0; }
+.never-item + .never-item::before { content: ""; position: absolute; top: 0; bottom: 0; left: calc(var(--space-3) / -2); border-left: 1px solid var(--rule); }
+.never p { margin-top: .35rem; color: var(--ink-2); font-size: .95rem; }
+@media (max-width: 60rem) { .never { grid-template-columns: repeat(2, minmax(0, 1fr)); } .never > :nth-child(4)::before { content: none; } .never > :nth-child(n + 4) { margin-top: var(--space-3); } }
+@media (max-width: 34rem) { .never { grid-template-columns: 1fr; } .never-item + .never-item { border-top: 1px solid var(--rule); margin-top: var(--space-3); } .never-item + .never-item::before { content: none; } }
+/* Beats .never p. Below 60rem the nth-child rule above already gives it its top margin. */
+.never .never-note { grid-column: 1 / -1; margin-top: var(--space-3); padding-top: .9rem; border-top: 1px solid var(--rule); color: var(--ink-3); font-size: .95rem; padding-right: max(0px, 100% - 42rem); }
+/* The vertical rules run down to the note's rule; in the 2×2, the second row gets a top rule of its own. */
+@media (min-width: 60.01rem) { .never-item { padding-bottom: var(--space-3); } .never .never-note { margin-top: 0; } }
+@media (min-width: 34.01rem) and (max-width: 60rem) {
+  .never > .never-item:nth-child(n + 4) { border-top: 1px solid var(--rule); }
+  /* Padding instead of the margins above, so the vertical rules meet the horizontal ones. */
+  .never-item { padding-bottom: var(--space-3); }
+  .never > :nth-child(n + 4) { margin-top: 0; }
+}
+
+/* Data tables */
+table.data { width: 100%; border-collapse: collapse; }
+table.data caption { text-align: left; font-weight: 600; margin-bottom: .8rem; }
+table.data caption .cap { font: inherit; letter-spacing: inherit; }
+table.data thead th { text-align: left; font-size: var(--step--1); font-weight: 500; color: var(--ink-3); padding: 0 1rem .7rem 0; border-bottom: 1px solid var(--rule-2); }
+table.data tbody th, table.data td { text-align: left; vertical-align: baseline; padding: .9rem 1rem .9rem 0; border-bottom: 1px solid var(--rule); color: var(--ink-2); font-weight: 400; }
+table.data tbody th { color: var(--ink); white-space: nowrap; font-weight: 500; }
+table.data tbody th code { font-size: .9rem; font-weight: 500; }
+@media (max-width: 46rem) {
+  table.data thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  table.data, table.data caption, table.data tbody, table.data tr, table.data tbody th, table.data td { display: block; }
+  table.data tbody { border-top: 1px solid var(--rule-2); }
+  table.data tr { padding: .85rem 0; border-bottom: 1px solid var(--rule); }
+  table.data tbody th, table.data td { border: 0; padding: .15rem 0; white-space: normal; }
+  /* Kept in the tree, so a screen reader still pairs each cell with its column header. */
+  table.data td:empty { padding: 0; }
+}
+
+/* Command register. table.data.register outranks the generic table.data cell rules above. */
+.register { grid-column: 1 / -1; margin-top: var(--space-5); }
+table.data.register tbody th { white-space: normal; }
+table.data.register tbody th > code { display: block; width: fit-content; font-size: .95rem; font-weight: 500; line-height: 1.5; }
+.register tbody th > code + code { margin-top: .3rem; }
+/* Below 360px the longest command keeps its single line. */
+@media (max-width: 22.4rem) { table.data.register tbody th > code { font-size: .9rem; } }
+.register .tag { display: block; margin-top: .5rem; font: 500 var(--step--1)/1.9 var(--mono); color: var(--ink-3); }
+.register .tag .v { margin-right: .4rem; }
+@media (min-width: 46.01rem) {
+  .register { table-layout: fixed; }
+  .register thead th:nth-child(1) { width: 51%; }
+}
+/* Tablet: off the page grid, the descriptions get the room; the longest Docker command still fits at 736px. */
+@media (min-width: 46.01rem) and (max-width: 60rem) { .register thead th:nth-child(1) { width: 46%; } }
+
+/* App: stacked at every width, so the screens get the full width and the app's own text stays
+   readable; the facts follow. */
+#h-app, #app .lead, .facts-list, .app-shot { grid-column: 1 / -1; }
+.app-shot { margin-top: var(--space-4); }
+.frame { border-radius: var(--radius-panel); overflow: hidden; background: var(--bg-2); box-shadow: var(--shadow-panel); outline: 1px solid light-dark(rgb(26 26 24 / .08), rgb(255 255 255 / .12)); outline-offset: -1px; }
+.frame img { width: 100%; height: auto; }
+/* The phone capture, used up to 45rem, is 397 CSS px wide and tall: past about its own width it
+   only blurs and outgrows the viewport, so the frame stops there on wide phones and small windows,
+   where the mid capture would shrink the app's text to 10.6px. */
+@media (max-width: 45rem) { #app-panel { max-width: 26rem; } }
+/* Between 40 and 45rem the column is 590-660px wide: the caption sits beside the 416px frame
+   instead of leaving a third of it empty. Below about 43rem the frame gives way, down to 390px
+   (app text still 12.8px), so the caption never gets narrower than 11rem. */
+@media (min-width: 40.01rem) and (max-width: 45rem) {
+  .app-shot { display: grid; grid-template-columns: minmax(0, 26rem) minmax(11rem, 1fr); column-gap: var(--space-3); align-items: end; }
+  .app-tabs { grid-column: 1 / -1; }
+  .app-shot .caption { margin-top: 0; }
+}
+/* Full bleed: the column is only 323-353px wide at 360-390, the capture 397. The corners go, and
+   rules above and below give the capture an edge the shadow alone cannot draw on a dark page.
+   The ring moves inside so it stays on screen. */
+@media (max-width: 30rem) {
+  #app-panel { margin-inline: calc(-1 * var(--gutter)); max-width: none; border-radius: 0; outline: 0; border-block: 1px solid var(--rule-2); }
+  /* The window strip above the app's card, 16px, and the card's own 2px top rule: 18/794 of the
+     capture's width. */
+  #app-panel .screens { margin-top: -2.27%; }
+  #app-panel:focus-visible { outline-offset: -3px; }
+}
+.shot-light { display: block; }
+.shot-dark { display: none; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .shot-dark { display: block; } :root:not([data-theme="light"]) .shot-light { display: none; } }
+:root[data-theme="dark"] .shot-dark { display: block; }
+:root[data-theme="dark"] .shot-light { display: none; }
+/* Three screens, one tabpanel. The screens share one grid cell and switch by visibility, as the
+   run's steps do: the frame never resizes, and a lazy image is fetched before it is first shown. */
+.app-tabs { margin-bottom: .75rem; }
+.app-tabs button { color: var(--ink-2); font: 500 .95rem/1 var(--font); }
+.app-tabs button:hover { color: var(--ink); }
+.app-tabs button[aria-selected="true"] { color: var(--ink); background: var(--bg-2); box-shadow: inset 0 0 0 1px var(--rule), inset 0 -2px 0 var(--ink); }
+.app-tabs button:focus-visible { outline-color: var(--accent); }
+.screens { display: grid; }
+.screens > * { grid-area: 1 / 1; min-width: 0; }
+.app-shot [data-at], .app-shot [data-for] { visibility: hidden; }
+.app-shot[data-step="candidates"] :is([data-at="candidates"], [data-for="candidates"]),
+.app-shot[data-step="overview"] :is([data-at="overview"], [data-for="overview"]),
+.app-shot[data-step="history"] :is([data-at="history"], [data-for="history"]) { visibility: visible; }
+.caption { margin-top: var(--space-2); color: var(--ink-3); font-size: .95rem; text-wrap: pretty; }
+/* Last, so the room the longest screen note reserves falls at the bottom, not mid-caption. */
+.caption .stack { display: grid; margin-top: .35rem; }
+.facts-list { margin-top: var(--space-4); }
+/* Headings for navigation, set like the bold run-in labels they replace. */
+.facts-list h3 { font-size: 1em; font-weight: 600; letter-spacing: 0; }
+.facts-list li { padding: 1rem 0; border-bottom: 1px solid var(--rule); }
+.facts-list li p { margin-top: .3rem; color: var(--ink-2); }
+/* On a tablet these ran the full 706px, 85 to 100 characters a line. */
+.facts-list li p, .install-side p, .first-run, .caption, .hook-line figcaption { max-width: var(--measure); }
+/* In columns, the top rule breaks at the gutter like the row rules below it. */
+@media (min-width: 46.01rem) {
+  .facts-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--space-3); }
+  .facts-list.ruled { border-top: 0; }
+  .facts-list li:nth-child(-n + 2) { border-top: 1px solid var(--rule-2); }
+}
+@media (min-width: 75.01rem) {
+  .facts-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .facts-list li:nth-child(3) { border-top: 1px solid var(--rule-2); }
+}
+
+/* Terminal */
+.terminal { background: var(--panel); color: var(--panel-ink); border-radius: var(--radius-panel); box-shadow: var(--shadow-panel), inset 0 0 0 1px var(--panel-edge); overflow: hidden; color-scheme: dark; }
+.terminal-bar { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem 1rem; padding: .7rem 1.1rem; border-bottom: 1px solid var(--panel-rule); font-family: var(--mono); font-size: var(--step--1); color: var(--panel-ink-3); }
+.terminal pre { margin: 0; padding: 1rem 1.1rem 1.15rem; font: 400 .82rem/1.75 var(--mono); overflow-x: auto; color: var(--panel-ink-2); scrollbar-width: thin; }
+/* The ring follows the panel's rounded corners instead of being clipped by them. */
+.terminal pre:focus-visible { outline: 2px solid var(--panel-accent); outline-offset: -2px; border-radius: 0 0 var(--radius-panel) var(--radius-panel); }
+.install-side .terminal pre:focus-visible { border-radius: var(--radius-panel); }
+.terminal .p { color: var(--panel-ink-3); user-select: none; -webkit-user-select: none; }
+.terminal .c { color: var(--panel-ink); }
+.terminal .ok { color: var(--panel-accent); }
+.terminal .sk { color: var(--panel-ink); }
+.terminal .dim { color: var(--panel-ink-3); }
+/* The end padding lets the last characters scroll out of the fade. Only a block that scrolls
+   sideways gets either (the script sets .scrolls). */
+@media (max-width: 40rem) { .install-side .terminal pre { padding-inline: .9rem; } .terminal pre.scrolls { padding-right: 3rem; -webkit-mask-image: linear-gradient(90deg, #000 86%, transparent); mask-image: linear-gradient(90deg, #000 86%, transparent); } .terminal pre.scrolls:focus-visible { -webkit-mask-image: none; mask-image: none; } }
+/* Comments go under their command wherever the right column is too narrow for one line. */
+@media (max-width: 40rem), (min-width: 60.01rem) and (max-width: 74rem) {
+  .install-side .pad { display: none; }
+  .install-side .terminal .dim::before { content: "\A\20\20"; }
+}
+.side-note { margin-top: var(--space-2); color: var(--ink-3); font-size: .95rem; max-width: var(--measure); }
+#network .side-note + .side-note { margin-top: .6rem; }
+.install-side .side-note { margin-top: .8rem; color: var(--ink-3); font-size: .95rem; }
+
+/* Journal: the terminal gets the full width, so the measured column is never cut. */
+.journal-term { grid-column: 1 / -1; margin-top: var(--space-5); }
+/* A reason runs to 180 characters: it wraps as a terminal would, at every width. */
+.plan-term pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Each approval line is a block with a hanging indent: wrapped, it stays under its own --approve. */
+.plan-term .ap { display: block; padding-left: 4ch; text-indent: -2ch; }
+/* Below 60rem the journal wraps instead of scrolling: "skipped", the path and the commit are the
+   proof. A path or branch line follows a hidden .j-meta (an entry's neighbour is .ok or .sk), and
+   inline-block keeps its indent on every wrapped line without adding a line break. */
+@media (max-width: 60rem) {
+  .j-meta { display: none; }
+  .journal-term pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .journal-term .j-meta + .dim { display: inline-block; padding-left: 2ch; }
+}
+@media (max-width: 40rem) {
+  .journal-term pre { padding-right: 1.1rem; -webkit-mask-image: none; mask-image: none; }
+  /* Its two leading spaces are inside it: on the same line they are the usual gap, wrapped they indent it like the path under it. */
+  .journal-term .sk { display: inline-block; white-space: pre; }
+}
+.points { grid-column: 1 / -1; margin-top: var(--space-4); display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--space-3); }
+.points li { padding: 1rem 0; border-bottom: 1px solid var(--rule); color: var(--ink-2); }
+.points li b { color: var(--ink); font-weight: 600; }
+@media (max-width: 46rem) { .points { grid-template-columns: 1fr; } }
+/* Two columns: the top rule breaks at the gutter like the row rules below it. */
+@media (min-width: 46.01rem) { .points.ruled { border-top: 0; } .points li:nth-child(-n + 2) { border-top: 1px solid var(--rule-2); } }
+/* The reasons run to 74 characters of mono: they wrap in their column instead of crowding the other. */
+.reasons { grid-column: 1 / -1; margin-top: var(--space-5); }
+/* Balanced lines keep a short tail such as "24 h" from wrapping alone, without changing the copied text. */
+table.data.reasons tbody th { white-space: normal; text-wrap: balance; }
+/* An appendix to the journal, lighter than the register it follows. */
+table.data.reasons td { font-size: .95rem; }
+@media (min-width: 46.01rem) { .reasons { table-layout: fixed; } .reasons thead th:nth-child(1) { width: 51%; } table.data.reasons tbody th, table.data.reasons td { padding-block: .6rem; } }
+
+/* Defaults */
+.defaults { grid-column: 1 / -1; margin-top: var(--space-5); }
+/* Ruled rows on columns 1 and 7, like the register; the title's rule is the top of the list. */
+.where { grid-column: 1 / -1; margin-top: var(--space-5); }
+.where-list > div { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); column-gap: var(--space-3); padding: .9rem 0; border-bottom: 1px solid var(--rule); }
+.where-list dt { grid-column: 1 / span 5; font-weight: 500; }
+.where-list dt span { display: block; margin-top: .1rem; font-weight: 400; color: var(--ink-3); font-size: .95rem; }
+.where-list dd { grid-column: 7 / -1; color: var(--ink-2); }
+/* "Application Support" holds a space: the macOS path may wrap there on a phone. */
+#defaults .where-list code { white-space: normal; }
+#defaults .where-list code.nw { white-space: nowrap; }
+@media (max-width: 46rem) { .where-list dt, .where-list dd { grid-column: 1 / -1; } .where-list dd { margin-top: .2rem; } }
+/* Tablet: off the page grid, the paths get the room, as in the register. */
+@media (min-width: 46.01rem) and (max-width: 60rem) { .where-list dt { grid-column: 1 / span 4; } .where-list dd { grid-column: 5 / -1; } }
+.defaults td.num { font-family: var(--mono); font-size: .9rem; color: var(--ink); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.defaults td.range { font-family: var(--mono); font-size: .86rem; white-space: nowrap; color: var(--ink-3); }
+@media (min-width: 64.01rem) {
+  .defaults { table-layout: fixed; }
+  .defaults thead th:nth-child(1) { width: 26%; }
+  .defaults thead th:nth-child(2) { width: 9%; }
+  .defaults thead th:nth-child(3) { width: 16%; }
+}
+@media (max-width: 46rem) {
+  .defaults td.num, .defaults td.range:not(:empty) { display: inline-block; margin-right: 1.25rem; }
+  /* Empty alternative text: the restored column header already names the cell. */
+  .defaults td.num::before { content: "Default "; content: "Default " / ""; }
+  .defaults td.range::before { content: "Range "; content: "Range " / ""; }
+  .defaults td.num::before, .defaults td.range::before { font: 400 var(--step--1) var(--font); color: var(--ink-3); }
+  .defaults td.range:empty::before { content: none; }
+}
+/* Tablet: four columns left the description about 255px; it goes under its row instead.
+   table.data.defaults outranks the generic table.data cell rules. */
+@media (min-width: 46.01rem) and (max-width: 64rem) {
+  table.data.defaults, table.data.defaults thead, table.data.defaults tbody { display: block; }
+  table.data.defaults tr { display: grid; grid-template-columns: minmax(0, 1fr) 6.5rem 10.5rem; column-gap: 1rem; align-items: baseline; border-bottom: 1px solid var(--rule); }
+  table.data.defaults thead tr { border-bottom-color: var(--rule-2); }
+  table.data.defaults thead th, table.data.defaults tbody th, table.data.defaults td { border-bottom: 0; }
+  table.data.defaults thead th:last-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  table.data.defaults td:last-child { grid-column: 1 / -1; padding-top: 0; max-width: var(--measure); }
+}
+/* No rule of its own: the last settings row already draws the boundary. */
+.fixed { grid-column: 1 / -1; margin-top: var(--space-5); }
+.fixed-head p { margin-top: .5rem; color: var(--ink-2); max-width: 26rem; }
+.fixed table.data tbody th { font-family: var(--mono); font-size: .9rem; font-variant-numeric: tabular-nums; }
+.fixed table.data tbody th.grp { padding: 1.4rem 0 .5rem; font: 600 var(--step--1)/1.4 var(--font); color: var(--ink-2); border-bottom: 1px solid var(--rule-2); white-space: normal; }
+.fixed table.data tbody:first-of-type th.grp { padding-top: .9rem; }
+/* The group titles say what the column headers said: those stay for screen readers only, and
+   the first group lines up with the sticky heading. */
+@media (min-width: 46.01rem) {
+  .fixed table.data thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .fixed table.data tbody th[scope="row"] { width: 9.5rem; }
+  /* Shares the baseline of the sticky heading, whose line is 26px tall (20px at 1.3). */
+  .fixed table.data tbody:first-of-type th.grp { padding-top: .41rem; }
+}
+/* On a phone, value and meaning share a line: the list is about 40% shorter. */
+@media (max-width: 46rem) {
+  .fixed table.data tr { display: grid; grid-template-columns: 8.25rem minmax(0, 1fr); column-gap: 1rem; }
+  .fixed table.data tbody th { white-space: nowrap; }
+  .fixed table.data tr.grp { display: block; padding: 0; border-bottom: 0; }
+  .fixed table.data tbody { border-top: 0; }
+}
+
+/* Dark band: agents and network */
+.band { background: var(--panel); color: var(--panel-ink); border-top: 0; box-shadow: inset 0 1px 0 var(--panel-line), inset 0 -1px 0 var(--panel-line); --ink: var(--panel-ink); --ink-2: var(--panel-ink-2); --ink-3: var(--panel-ink-3); --rule: var(--panel-rule); --rule-2: #4a4a46; --accent: var(--panel-accent); color-scheme: dark; }
+.band + .section { border-top: 0; }
+.band .head { margin-bottom: var(--space-5); }
+.band .cmd-tag { margin-bottom: var(--space-5); }
+.band .cmd-tag code { background: var(--panel-3); }
+/* Stacked, the tag carries the gap to the tables. */
+@media (max-width: 60rem) { .band .head { margin-bottom: 0; } }
+.tables { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); column-gap: var(--space-3); row-gap: var(--space-5); align-items: start; }
+.tables > * { min-width: 0; }
+.tables > :first-child { grid-column: 1 / span 5; }
+.tables > :last-child { grid-column: 7 / -1; }
+/* Side by side under 75rem, the left table's descriptions ran 20 to 23 characters a line; stacked
+   at full width, about 85. Stacked and capped, they run about 66 from 736 to 1200px. */
+@media (max-width: 75rem) { .tables > :first-child, .tables > :last-child { grid-column: 1 / -1; max-width: 46rem; } }
+/* Right-aligned, the tag floated up to 350px past the capped tables: it goes under the lead, as stacked. */
+@media (min-width: 60.01rem) and (max-width: 75rem) { .band .head { margin-bottom: 0; } .band .cmd-tag { grid-column: 1 / -1; grid-row: auto; justify-self: start; margin-top: var(--space-3); } }
+.band table.data tbody th { white-space: normal; }
+@media (min-width: 46.01rem) { .band table.data tbody th { white-space: nowrap; } }
+@media (min-width: 46.01rem) and (max-width: 75rem) { .band table.data { table-layout: fixed; } .band table.data thead th:first-child { width: 11rem; } }
+.hook-line { margin-top: var(--space-4); }
+.hook-line figcaption { color: var(--ink-3); font-size: .95rem; }
+.hook-line pre { margin: .8rem 0 0; padding: 1rem 1.15rem; background: var(--panel-2); border: 1px solid var(--panel-rule); border-radius: var(--radius); font: 400 .88rem/1.7 var(--mono); color: var(--panel-ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+.hook-line var { font-size: 1em; color: var(--panel-ink-2); text-decoration: underline dotted var(--panel-ink-3); text-underline-offset: .25em; }
+
+/* Limits */
+.limits-list li { display: grid; grid-template-columns: 8rem minmax(0, 1fr); gap: 1rem; padding: .9rem 0; border-bottom: 1px solid var(--rule); }
+.os-tag { font: 500 var(--step--1)/1.9 var(--mono); color: var(--ink-2); }
+/* Each system opens its own group: a gap, then the stronger rule, with no thin rule doubling it. */
+.limits-list li.os-start { margin-top: var(--space-3); border-top: 1px solid var(--rule-2); }
+.limits-list li:has(+ .os-start) { border-bottom: 0; }
+@media (max-width: 30rem) { .limits-list li { grid-template-columns: 1fr; gap: .15rem; } }
+
+/* Install */
+/* Body text, not mono: it is the page's most important caveat. */
+.status { margin-top: var(--space-3); font: 400 .95rem/1.5 var(--font); color: var(--ink-2); max-width: 30rem; min-height: 1.5em; }
+.files { margin-top: var(--space-2); }
+.files li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .15rem 1rem; align-items: center; padding: .55rem 0; border-bottom: 1px solid var(--rule); }
+.files [hidden] { display: none; }
+.files li[data-current] { padding-inline: .75rem; margin-inline: -.75rem; box-shadow: inset 2px 0 0 var(--ink); background: var(--bg-2); }
+.files li b { font-weight: 600; }
+/* The separator is drawn here, so a narrow line never ends on it; it reads as a comma. */
+.files .rec { font-weight: 400; color: var(--ink-2); white-space: nowrap; }
+.files .rec::before { content: "\00a0·\00a0"; content: "\00a0·\00a0" / ", "; }
+@media (max-width: 30rem) { .files .rec { display: block; } .files .rec::before { content: ""; content: "" / ", "; } }
+.files li a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 500; white-space: nowrap; }
+.files .file { grid-column: 1 / -1; font-family: var(--mono); font-size: var(--step--1); color: var(--ink-3); overflow-wrap: anywhere; margin-top: -.15rem; padding-bottom: .2rem; }
+/* One heading and one list per system, so a list holds only files. */
+.files .group { padding: 1.3rem 0 .5rem; border-bottom: 1px solid var(--rule-2); }
+.files > :first-child .group { padding-top: .9rem; }
+.files .more { padding: .4rem 0; }
+.files .more button { all: unset; cursor: pointer; display: inline-flex; align-items: center; min-height: 44px; font-weight: 500; text-decoration: underline 1px color-mix(in srgb, var(--ink) 35%, transparent); text-underline-offset: .22em; }
+.files .more button:hover { text-decoration-color: var(--ink); text-decoration-thickness: 2px; }
+.files .more button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 3px; }
+.first-run { margin-top: var(--space-3); color: var(--ink-2); }
+.first-run p + p { margin-top: .6rem; }
+/* Below 360px the longest command may wrap rather than push the page sideways. */
+@media (max-width: 22.4rem) { .first-run code:not(.nw) { white-space: normal; } }
+.install-side { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); align-content: start; }
+.install-side > * { min-width: 0; }
+.install-side p { margin-top: .45rem; color: var(--ink-2); }
+.install-side p + p { margin-top: .6rem; }
+.install-side .terminal { margin-top: .8rem; }
+
+/* Footer, on the same twelve columns as the page */
+footer { background: var(--panel); color: var(--panel-ink-2); padding-block: var(--space-5) var(--space-4); box-shadow: inset 0 1px 0 var(--panel-line); color-scheme: dark; --brand-ring: var(--panel-rule); --ink: var(--panel-ink); --bg: var(--panel); }
+footer .wrap { row-gap: var(--space-4); align-items: start; }
+.foot-lead { grid-column: 1 / span 5; display: grid; justify-items: start; gap: var(--space-3); }
+footer .brand { color: var(--panel-ink); margin: 0; }
+.foot-cta { color: var(--panel-ink); font-size: var(--step-1); line-height: 1.45; max-width: 24rem; }
+.foot-nav { grid-column: 7 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--space-3); }
+.foot-nav h2 { font-size: var(--step--1); font-weight: 500; letter-spacing: 0; color: var(--panel-ink-3); margin-bottom: .35rem; }
+/* Under the list, so both footer columns start their links on the same line. */
+.foot-note { color: var(--panel-ink-3); font-size: .95rem; margin-top: .5rem; max-width: 18rem; }
+/* A navigation list needs no standing underline; it comes on hover. */
+footer ul a { display: inline-flex; align-items: center; min-height: 44px; color: var(--panel-ink-2); text-decoration-color: transparent; }
+footer a:hover { color: var(--panel-ink); text-decoration-color: var(--panel-ink); }
+footer .btn:hover { color: var(--bg); }
+.foot-small { grid-column: 1 / -1; padding-top: var(--space-3); border-top: 1px solid var(--panel-rule); color: var(--panel-ink-3); font-size: .95rem; }
+@media (max-width: 46rem) { .foot-lead, .foot-nav, .foot-small { grid-column: 1 / -1; } footer .brand { display: none; } }
+
+/* Motion, only under html.motion (set before first paint, never under reduced motion). */
+html.motion [data-reveal] { opacity: 0; transition: opacity .7s var(--ease); transition-delay: calc(var(--i, 0) * 70ms); }
+html.motion [data-reveal].in { opacity: 1; }
+/* Focus can land on a block the observer has not revealed yet, at the screen's bottom edge. */
+html.motion [data-reveal]:focus-within { opacity: 1; transition: none; }
+html.motion .hero-copy > :not(h1) { animation: rise .8s var(--ease) both; animation-delay: calc(var(--i, 0) * 80ms); }
+html.motion .hero-art { animation: rise .9s var(--ease) .15s both; }
+@keyframes rise { from { opacity: 0; transform: translateY(14px); } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* Windows high contrast: states drawn only with a fill or a shadow get a real border. */
+@media (forced-colors: active) {
+  /* An underline, not an outline: the focus ring stays the only sign of focus. */
+  .run-tabs button[aria-selected="true"] { text-decoration: underline 2px; text-underline-offset: .4em; }
+  .v { border: 1px solid; }
+  .meter, .legend .sw { forced-color-adjust: none; }
+  .files li[data-current] { border-left: 3px solid Highlight; }
+  .btn { border: 1px solid ButtonText; }
+}
+
+@media print {
+  html.motion [data-reveal] { opacity: 1 !important; }
+  header.top { position: static; }
+  .band, footer, .run, .terminal { box-shadow: none; }
+  /* Their light ink needs their dark fill, which browsers drop on paper by default. */
+  .run, .terminal, .band, footer { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
+</style>
 </head>
 <body>
-  <a class="skip" href="#main">Skip to content</a>
+<a class="skip" href="#main">Skip to content</a>
+<div class="sentinel" aria-hidden="true"></div>
 
-  <header class="site-head">
-    <div class="wrap">
-      <a class="wordmark" href="#top" aria-label="sweep, top of page">
-        <svg width="20" height="20" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
-          <rect width="32" height="32" rx="7" fill="#111110"/>
-          <path d="M8 10.5h16M8 16h11M8 21.5h6" stroke="#ededea" stroke-width="2.75" stroke-linecap="round"/>
-          <circle cx="23" cy="21.5" r="1.7" fill="#6aa8ff"/>
-        </svg>
-        sweep
-      </a>
-      <nav aria-label="Sections">
-        <ul>
-          <li><a href="#verdicts">Verdicts</a></li>
-          <li><a href="#never">Never touched</a></li>
-          <li><a href="#journal">Journal</a></li>
-          <li><a href="#install">Install</a></li>
-          <li><a href="#faq">FAQ</a></li>
-        </ul>
-      </nav>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="logo" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#111110"/><path d="M8 10.5h16M8 16h11M8 21.5h6" stroke="#ededea" stroke-width="2.75" stroke-linecap="round"/><circle cx="23" cy="21.5" r="1.7" fill="#6aa8ff"/></symbol>
+</svg>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="#top" aria-label="sweep, back to top"><svg aria-hidden="true"><use href="#logo"/></svg>sweep</a>
+    <nav class="links" aria-label="Main">
+      <a class="anchor" href="#finds">What it finds</a>
+      <a class="anchor" href="#checks">Checks</a>
+      <a class="anchor" href="#app">App</a>
+      <a class="anchor" href="#network">Privacy</a>
+      <a class="anchor" href="#limits">Limits</a>
+      <a class="pill" href="#install">Install</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+
+<section class="hero" id="top" aria-labelledby="h-top">
+  <div class="wrap grid">
+    <div class="hero-copy">
+      <h1 id="h-top">Reclaim the disk space your agents leave behind.</h1>
+      <p class="lead" style="--i:1">sweep finds the caches, stale worktrees and build folders that pile up around Claude Code, Codex and Cursor. Nothing is called safe until a check proves nothing would be lost, and the work goes through each tool’s own cleaner, <code>git</code>, or a quarantine you can undo.</p>
+      <div class="actions" style="--i:2">
+        <a class="btn" id="dl" href="#install">
+          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path id="dl-icon" d="M10 4v12m0 0 5-5m-5 5-5-5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span id="dl-label">See the installers</span>
+        </a>
+        <p class="btn-meta" id="dl-meta">Windows, macOS and Linux · free, no account</p>
+      </div>
     </div>
-  </header>
 
-  <main id="main">
-    <section class="hero" id="top" aria-labelledby="hero-title">
-      <div class="wrap">
-        <div class="hero-grid">
-          <div class="hero-copy">
-            <p class="status">Windows 11. Command line and tray app.</p>
-            <h1 id="hero-title">Reclaim the disk space your coding agents leave behind.</h1>
-            <p class="lead">sweep finds the caches, stale worktrees and virtual disks that pile up on a machine running Claude Code, Codex, Cursor and their toolchains. An item is only called safe after sweep has checked that nothing would be lost, and sweep never deletes your files directly.</p>
-            <div class="actions">
-              <a class="btn primary" href="#install">Install</a>
-              <a class="btn" href="#verdicts">How verdicts work</a>
-            </div>
-            <ul class="hero-facts">
-              <li>No telemetry</li>
-              <li>No account</li>
-              <li>Sends nothing unless you ask</li>
-              <li>MIT or Apache-2.0</li>
-            </ul>
+    <div class="hero-art">
+      <figure class="run" id="run" data-step="scan" aria-label="Sample run, in three steps" aria-describedby="run-cap">
+        <figcaption id="run-cap" class="vh">One run on a sample machine with 65.6 GB free of 476 GB. 8 of its 17 items are shown; the other 9, 8 review and 1 keep, count in the totals. The three tabs show what the scan found, what the dry run plans and what applying it measured. Each tab shows the same items as that step leaves them; the dry run itself prints only the 3 planned items and the 7 it can take with --approve. The free-space bar is the one the app shows.</figcaption>
+        <div class="run-bar">
+          <span class="run-cmd" aria-hidden="true">sweep</span>
+          <div class="run-tabs" role="tablist" aria-label="Steps of the run">
+            <button type="button" role="tab" id="t-scan" aria-selected="true" aria-controls="run-panel" data-step="scan"><span class="p" aria-hidden="true">$</span><span class="pre">sweep </span>scan</button>
+            <button type="button" role="tab" id="t-plan" aria-selected="false" aria-controls="run-panel" data-step="plan" tabindex="-1"><span class="p" aria-hidden="true">$</span><span class="pre">sweep </span>clean</button>
+            <button type="button" role="tab" id="t-apply" aria-selected="false" aria-controls="run-panel" data-step="apply" tabindex="-1"><span class="p" aria-hidden="true">$</span><span class="pre">sweep </span>clean --apply</button>
           </div>
-
-          <div class="term">
-            <div class="term-head"><span>PowerShell</span><span>read-only</span></div>
-            <pre tabindex="0" role="region" aria-label="Example output of sweep scan"><span class="prompt">PS C:\Users\dev&gt;</span> sweep scan
-≤  43.2 GB  <span class="v-safe">safe  </span>  uv cache  —  Prune drops unused entries; files hard-linked into environments free nothing
-<span class="path">                    C:\Users\dev\AppData\Local\uv\cache</span>
-≤  36.5 GB  <span class="v-review">review</span>  Docker data disk  —  Virtual disk never shrinks on its own; compacting it stops Docker and its containers meanwhile, and asks for administrator rights
-<span class="path">                    C:\Users\dev\AppData\Local\Docker\wsl\disk</span>
-   22.7 GB  <span class="v-review">review</span>  Android emulator images  —  Each virtual device holds several GB
-<span class="path">                    C:\Users\dev\.android\avd</span>
-    3.1 GB  <span class="v-keep">keep  </span>  Worktree api-fix-auth (api)  —  A live Claude Code session is running in c:/users/dev/code/api-fix-auth
-<span class="path">                    C:/Users/dev/code/api-fix-auth</span>
-≤   2.6 GB  <span class="v-review">review</span>  Temp files  —  Extracted files keep their archive dates, and installers and agent scratch folders live here
-<span class="path">                    C:\Users\dev\AppData\Local\Temp</span>
-    1.4 GB  <span class="v-safe">safe  </span>  Worktree tidy-logs (api)  —  Agent worktree: clean, commits preserved elsewhere, unused and idle past the minimum age
-<span class="path">                    C:/Users/dev/.cursor/worktrees/api/tidy-logs</span>
-
-<span class="dim">safe 44.6 GB · review 61.8 GB · keep 3.1 GB · scanned 2026-12-08 16:02Z in 38.4 s</span></pre>
+          <span class="run-note" aria-hidden="true">sample run, summarized</span>
+        </div>
+        <div id="run-panel" role="tabpanel" aria-labelledby="t-scan" tabindex="0">
+          <div class="disk">
+            <div class="disk-top"><strong>Free on C:</strong><span class="stack"><span data-at="scan plan">65.6 GB of 476 GB</span><span data-at="apply" id="free-after">77.5 GB of 476 GB</span></span></div>
+            <div class="meter" aria-hidden="true"><i class="other"></i><i class="rev"></i><i class="safe"></i><i class="gone"></i></div>
+            <div class="legend">
+              <span><i class="sw sw-other"></i>other 267 GB</span>
+              <span><i class="sw sw-rev"></i>review ≤ 95.0 GB</span>
+              <span><i class="sw sw-safe"></i><span class="stack"><span data-at="scan plan">safe ≤ 48.0 GB</span><span data-at="apply">safe ≤ 36.1 GB</span></span></span>
+              <span><i class="sw sw-free"></i>free</span>
+              <span data-at="apply"><i class="sw sw-freed"></i>freed 11.9 GB</span>
+            </div>
+          </div>
+          <ul class="rows" role="list">
+            <li class="row ran"><span class="size"><small>≤</small> 43.2 GB</span> <span class="v safe">safe</span> <div class="what"><b>uv cache</b><p class="note" data-at="scan">Prune drops unused entries; files hard-linked into environments free nothing</p><p class="note" data-at="plan">Will run <code>uv cache prune</code></p><p class="note done" data-at="apply">11.8 GB freed, measured</p></div></li>
+            <li class="row"><span class="size">22.7 GB</span> <span class="v review">review</span> <div class="what"><b>Android emulator images</b><p class="note" data-at="scan">Each virtual device holds several GB</p><p class="note" data-at="plan apply">Not planned. By hand: delete unused devices in Android Studio Device Manager</p></div></li>
+            <li class="row"><span class="size"><small>≤</small> 20.1 GB</span> <span class="v review">review</span> <div class="what"><b>Docker unused images</b><p class="note" data-at="scan">No container uses these images; locally built ones must be rebuilt, and the space returns to Windows only once the data disk is compacted</p><p class="note" data-at="plan apply">Only with <code>--approve "Docker unused images"</code></p></div></li>
+            <li class="row"><span class="size"><small>≤</small> 12.3 GB</span> <span class="v review">review</span> <div class="what"><b>JetBrains caches</b><p class="note" data-at="scan">Includes caches of IDE versions that may be uninstalled</p><p class="note" data-at="plan apply">Not planned. By hand: remove folders of IDE versions no longer installed</p></div></li>
+            <li class="row"><span class="size">6.4 GB</span> <span class="v review">review</span> <div class="what"><b>target (ledger-cli)</b><p class="note" data-at="scan">Ignored by git, in a repository with no commit or git activity for 30 days; the next build or install recreates it</p><p class="note" data-at="plan apply">Only with <code>--approve "target (ledger-cli)"</code></p></div></li>
+            <li class="row ran"><span class="size"><small>≤</small> 4.7 GB</span> <span class="v safe">safe</span> <div class="what"><b>pnpm store</b><p class="note" data-at="scan">Prune drops unlinked packages; files hard-linked into projects free nothing</p><p class="note" data-at="plan">Will run <code>pnpm store prune</code></p><p class="note skipped" data-at="apply">Skipped: pnpm is running</p></div></li>
+            <li class="row"><span class="size">909 MB</span> <span class="v keep">keep</span> <div class="what"><b>Worktree agent-a623e0 (api)</b><p class="note" data-at="scan">A live Claude Code session is running in <code>…/github/api</code></p><p class="note" data-at="plan apply">Left alone</p></div></li>
+            <li class="row ran"><span class="size">148 MB</span> <span class="v safe">safe</span> <div class="what"><b>Worktree agent-77c1d0 (docs-site)</b><p class="note" data-at="scan">Agent worktree: clean, commits preserved elsewhere, unused and idle past the minimum age</p><p class="note" data-at="plan">Will run <code>git worktree remove</code>, branch kept</p><p class="note done" data-at="apply">148 MB freed, branch kept</p></div></li>
+          </ul>
+          <p class="run-more">8 of 17 items shown; the other 9 (8 review, 1 keep) count in the totals.</p>
+          <div class="run-foot">
+            <span class="stack"><span data-at="scan">Safe to reclaim <strong>up to 48.0 GB</strong></span><span data-at="plan">Dry run: nothing was changed.</span><span data-at="apply">Freed <strong>11.9 GB</strong>, measured</span></span>
+            <span class="stack"><span data-at="scan">Review <strong>up to 95.0 GB</strong> · keep <strong>1.3 GB</strong></span><span data-at="plan"><strong>3 items</strong> planned, 7 more with <code class="nw">--approve</code></span><span data-at="apply">Quarantined <strong>0 MB</strong> · run 1796746620318</span></span>
           </div>
         </div>
+      </figure>
+    </div>
+  </div>
+</section>
 
-        <figure class="shot">
-          <picture>
-            <source srcset="app-overview-dark.png" media="(prefers-color-scheme: dark)">
-            <img class="shot-frame" src="app-overview-light.png" width="2200" height="1440" loading="lazy" alt="The overview screen of the sweep desktop app: the amount that is safe to reclaim, the amount that needs review, a disk usage bar, and the most recent actions from the journal.">
-          </picture>
-          <figcaption>The desktop app reads the same scan as the command line: what is safe to reclaim, what needs review, and recent activity from the journal. The figures depend on the machine.</figcaption>
+<section class="section" id="finds" aria-labelledby="h-finds">
+  <div class="wrap grid">
+    <div class="head" data-reveal>
+      <h2 id="h-finds">Where sweep looks, and what it may do there</h2>
+      <p class="lead">A fixed list of tool locations (30 rules on Windows, plus one per WSL disk; 25 on macOS and Linux), then the repositories it finds. It never hunts for large files across the drive, and nothing is proposed because it is large.</p>
+      <p class="note-after">Only three kinds of item can ever be safe: the uv cache, the pnpm store, and a worktree in one of six agent folders that passes all ten checks.</p>
+    </div>
+    <p class="cmd-tag" data-reveal><code><span class="vh">Command: </span><span class="p" aria-hidden="true">$</span> sweep scan</code></p>
+    <table class="inventory" data-reveal>
+      <caption class="vh">Locations sweep measures, their verdict and the action it can take</caption>
+      <thead><tr><th scope="col">Where</th><th scope="col">Verdict</th><th scope="col">What sweep can do</th></tr></thead>
+      <tbody>
+        <tr><th scope="row" abbr="Worktrees"><b>Worktrees</b><span>Every linked worktree of the repositories it finds. Only those under <code>.claude/worktrees</code>, <code>.claude-worktrees</code>, <code>.codex/worktrees</code>, <code>.cursor/worktrees</code>, <code>opencode/worktree</code> or a <code>&lt;repo&gt;.worktrees</code> folder beside the repository can be safe.</span></th><td class="verdict"><span class="chips"><span class="v safe">safe</span><span class="v review">review</span><span class="v keep">keep</span></span></td><td>Safe only when all ten checks below pass: <code>git worktree remove</code>, without <code>--force</code>, branch kept. A review that only failed check 9 or 10 goes the same way once you approve its exact label; any other review, and keep, stay, with the reason.</td></tr>
+        <tr><th scope="row" abbr="uv cache, pnpm store"><b>uv cache, pnpm store</b><span>Package stores that know what is still referenced</span></th><td class="verdict"><span class="v safe">safe</span></td><td><code>uv cache prune</code> and <code>pnpm store prune</code>, which drop only entries nothing uses.</td></tr>
+        <tr><th scope="row" abbr="npm cache, pip cache"><b>npm cache, pip cache</b><span>Caches with no prune that keeps what is in use</span></th><td class="verdict"><span class="v review">review</span></td><td><code>npm cache clean --force</code> or <code>pip cache purge</code>, once you approve the exact label.</td></tr>
+        <tr><th scope="row" abbr="Build output"><b>Build output</b><span><code>node_modules</code>, <code>.next</code>, <code>.turbo</code>, <code>target</code>, <code>.venv</code>, <code>__pycache__</code> and Python tool caches, Gradle <code>build</code> and <code>.gradle</code>, .NET <code>bin</code> with <code>obj</code>, next to the project file that explains them, at the repository root or one folder down (never <code>dist</code>, which is sometimes committed)</span></th><td class="verdict"><span class="v review">review</span></td><td>In a repository with no commit or git activity for 30 days, and only if git ignores it: moved to quarantine as one item after approval, if nothing inside changed in the last 24 hours and nobody works in it.</td></tr>
+        <tr><th scope="row" abbr="Toolchain caches"><b>Toolchain caches</b><span>Cargo registry, Gradle caches, Go build cache, NuGet, Bun, JetBrains</span></th><td class="verdict"><span class="v review">review</span></td><td>What to do by hand, such as <code>go clean -cache</code> or <code>bun pm cache rm</code>, or which folder to delete. sweep runs none of it.</td></tr>
+        <tr><th scope="row" abbr="Browsers and models"><b>Browsers and models</b><span>Playwright and Puppeteer browsers, Hugging Face and Ollama models, Android images</span></th><td class="verdict"><span class="v review">review</span></td><td>What to do by hand, such as <code>huggingface-cli delete-cache</code> or <code>ollama rm &lt;model&gt;</code>. They take long to download again, so you choose.</td></tr>
+        <tr><th scope="row" abbr="Agent and editor data"><b>Agent and editor data</b><span>Claude Code and Codex session history untouched for 14 days by default, claude-mem, Claude Code debug, shell-snapshots, paste-cache and image-cache folders, VS Code and Cursor workspace storage untouched for 30 days</span></th><td class="verdict"><span class="v review">review</span></td><td>Measured, with what to do by hand; sweep acts on none of it. <code>memory</code> folders are never counted.</td></tr>
+        <tr><th scope="row" abbr="Virtual disks and Temp"><b>Virtual disks and Temp <span class="os">Windows</span></b><span>Docker data disk, and its unused images and build cache while Docker runs; WSL disks, Temp, crash dumps</span></th><td class="verdict"><span class="v review">review</span></td><td>Docker’s own prunes, never <code>docker system prune</code>; the space returns to Windows once the disk is compacted. Once approved, Temp entries older than 7 days (by default) go to quarantine, one by one. WSL disks and crash dumps only get what to do by hand.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="section" id="checks" aria-labelledby="h-checks">
+  <div class="wrap grid">
+    <div class="sub">
+    <div class="split-l stick" data-reveal>
+      <h2 id="h-checks">Three verdicts, and a failed check never becomes safe</h2>
+      <p class="lead"><b>Safe</b> means every deterministic check passed. <b>Review</b> means a person decides, for that exact item. <b>Keep</b> means sweep will not act, and shows why.</p>
+      <p class="note-after">To approve a review item, pass its exact label to <code>--approve</code>: <code>sweep clean</code> prints a ready-to-paste line for each one it can act on, with its size and reason. In the app, tick its checkbox. Many review items only come with what to do by hand.</p>
+      <p class="note-after">Every linked worktree goes through these checks in order (the README calls them gates), and again right before it is removed. When one cannot run, because git, the session registry or the process table is unreadable, the answer at that point is review, never safe.</p>
+    </div>
+    <div class="split-r" data-reveal style="--i:1">
+      <ol class="gates ruled" role="list" aria-label="Checks for a worktree, in order, with the verdict when one trips">
+        <li><span class="n">1</span><p>Locked by git</p><span class="v keep">keep</span></li>
+        <li><span class="n">2</span><p>A live Claude Code session is running in it, or in a folder above it up to the repository root<span class="gate-note">For a worktree kept outside its repository, such as in <code>~/.claude-worktrees</code>, a session in any folder above it counts.</span></p><span class="v keep">keep</span></li>
+        <li><span class="n">3</span><p>A running process has its working directory inside it</p><span class="v keep">keep</span></li>
+        <li><span class="n">4</span><p>A rebase, merge, cherry-pick, revert or bisect is in progress</p><span class="v keep">keep</span></li>
+        <li><span class="n">5</span><p>Uncommitted or untracked files</p><span class="v keep">keep</span></li>
+        <li><span class="n">6</span><p>Commits on no remote and no other local branch, unless a squash merge already landed them<span class="gate-note">The squash merge is proven by comparing trees, without writing anything: a commit of the default branch, among the last 1,000 that touch those files, holds every file the branch changed exactly as the branch has it.</span></p><span class="v keep">keep</span></li>
+        <li><span class="n">7</span><p>Ignored files a build cannot recreate, such as <code>.env</code> or a local database. sweep lists the files and the command, and never removes such a worktree itself, approved or not<span class="gate-note">Build folders don’t count: <code>node_modules</code>, <code>target</code>, <code>dist</code>, <code>build</code>, <code>.next</code>, <code>.turbo</code>, <code>.venv</code>, <code>coverage</code>, <code>.gradle</code> and Python caches at the top of the worktree; deeper, only the ones the project file beside them makes, so never <code>dist</code> or <code>coverage</code>; and <code>__pycache__</code> anywhere. Nor do files identical to the main checkout: a <code>.env</code> copied unchanged does not block a removal. Links, and ignored paths holding more than 64 MiB, are never compared, so they still count.</span></p><span class="v review">review</span></li>
+        <li><span class="n">8</span><p>The session registry or the working directories of processes could not be read. Scan again, or remove it yourself</p><span class="v review">review</span></li>
+        <li><span class="n">9</span><p>Not inside a folder an agent manages</p><span class="v review">review</span></li>
+        <li><span class="n">10</span><p>Active within the minimum age, three days by default</p><span class="v review">review</span></li>
+      </ol>
+      <p class="gates-all"><span>All ten pass</span><span class="v safe">safe</span></p>
+    </div>
+    </div>
+    <div class="sub build-sub">
+    <div class="fixed-head split-l stick" data-reveal>
+      <h3 id="h-build-checks">Before a build folder moves to quarantine</h3>
+      <p>Checks 1, 2 and 4 to 6 decide whether a build folder is listed at all. All six run just before the move, and the folder moves as one item.</p>
+    </div>
+    <div class="split-r" data-reveal style="--i:1">
+      <ol class="gates ruled" role="list" aria-labelledby="h-build-checks">
+        <li><span class="n">1</span><p>A link or a junction rather than a plain folder, or a folder that cannot be read</p><span class="v keep">keep</span></li>
+        <li><span class="n">2</span><p>Not a build or dependency folder of a project in one of the repositories sweep searches</p><span class="v keep">keep</span></li>
+        <li><span class="n">3</span><p>Something inside was modified in the last 24 hours</p><span class="v keep">keep</span></li>
+        <li><span class="n">4</span><p>Git no longer reports it as ignored</p><span class="v keep">keep</span></li>
+        <li><span class="n">5</span><p>A commit, or a change to <code>HEAD</code> or the index, in the last 30 days, or git state that cannot be read</p><span class="v keep">keep</span></li>
+        <li><span class="n">6</span><p>A live Claude Code session, or a running process, works in the repository<span class="gate-note">If the session registry or the process table cannot be read, the answer is review, and the folder stays.</span></p><span class="v keep">keep</span></li>
+      </ol>
+      <p class="gates-all"><span>All six pass and you approved its exact label: it moves to quarantine as one item</span></p>
+    </div>
+    </div>
+    <div class="never" data-reveal>
+      <h3 class="never-title">What no flag, approval or automatic rule can make sweep do</h3>
+      <div class="never-item"><h4>Act on keep</h4><p>No flag overrides it. <code>--approve</code> takes a whole label, in any letter case; a fragment matches nothing, and when two items share a name, the label carries the path, so one approval names one item.</p></div>
+      <div class="never-item"><h4>Touch branches</h4><p>Removing a linked worktree leaves its branch. The main worktree is never a candidate.</p></div>
+      <div class="never-item"><h4>Follow links</h4><p>Symbolic links and junctions are never followed, and never moved on their own.</p></div>
+      <div class="never-item"><h4>End your processes</h4><p><code>sweep ps</code> lists leftovers of 14 agent runtimes, such as node or claude, with the memory each holds, and never ends one.</p></div>
+      <p class="never-note">The one exception to the last rule: a Docker disk compaction you approved by name stops Docker Desktop and its containers, then starts them again, the containers by default, even if the compaction fails or you decline the administrator prompt.</p>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="app" aria-labelledby="h-app">
+  <div class="wrap grid">
+    <h2 id="h-app" data-reveal>The same rules in a tray app</h2>
+    <p class="lead" data-reveal>The app and the command line share the last scan and the journal.</p>
+    <figure class="app-shot" id="app-shot" data-step="candidates" data-reveal aria-label="The app’s screens" aria-describedby="app-cap">
+      <div class="run-tabs app-tabs" role="tablist" aria-label="App screens">
+        <button type="button" role="tab" id="t-candidates" aria-selected="true" aria-controls="app-panel" data-step="candidates">Candidates</button>
+        <button type="button" role="tab" id="t-overview" aria-selected="false" aria-controls="app-panel" data-step="overview" tabindex="-1">Overview</button>
+        <button type="button" role="tab" id="t-history" aria-selected="false" aria-controls="app-panel" data-step="history" tabindex="-1">History</button>
+      </div>
+      <div class="frame" id="app-panel" role="tabpanel" aria-labelledby="t-candidates" tabindex="0">
+        <div class="screens">
+          <div data-at="candidates">
+            <picture class="shot-light"><source media="(max-width: 45rem)" srcset="shots/candidates-phone-light.webp" width="794" height="1520"><source media="(max-width: 60rem)" srcset="shots/candidates-mid-light.webp" width="1410" height="1320"><source media="(max-width: 75rem)" srcset="shots/candidates-narrow-light.webp" width="1800" height="1320"><img src="shots/candidates-light.webp" width="2200" height="1320" loading="lazy" decoding="async" alt="The Candidates screen, scanned 12 minutes earlier by the run above and updated by it: the two safe items checked, the uv cache now up to 31.4 GB and the pnpm store the run skipped, for a clean of up to 36.1 GB; below them the review items, each with its path, its reason and its size."></picture>
+            <picture class="shot-dark"><source media="(max-width: 45rem)" srcset="shots/candidates-phone-dark.webp" width="794" height="1520"><source media="(max-width: 60rem)" srcset="shots/candidates-mid-dark.webp" width="1410" height="1320"><source media="(max-width: 75rem)" srcset="shots/candidates-narrow-dark.webp" width="1800" height="1320"><img src="shots/candidates-dark.webp" width="2200" height="1320" loading="lazy" decoding="async" alt="The Candidates screen, scanned 12 minutes earlier by the run above and updated by it: the two safe items checked, the uv cache now up to 31.4 GB and the pnpm store the run skipped, for a clean of up to 36.1 GB; below them the review items, each with its path, its reason and its size."></picture>
+          </div>
+          <div data-at="overview">
+            <picture class="shot-light"><source media="(max-width: 45rem)" srcset="shots/overview-phone-light.webp" width="794" height="1520"><source media="(max-width: 60rem)" srcset="shots/overview-mid-light.webp" width="1410" height="1320"><source media="(max-width: 75rem)" srcset="shots/overview-narrow-light.webp" width="1800" height="1320"><img src="shots/overview-light.webp" width="2200" height="1320" loading="lazy" decoding="async" alt="The Overview screen after the run above: up to 36.1 GB safe to reclaim and up to 95.0 GB more to review, on a bar with 267 GB of other data and 77.5 GB free; automatic cleaning is off; recent activity starts with that run: the uv cache at 11.8 GB, the pnpm store skipped and a worktree at 148 MB."></picture>
+            <picture class="shot-dark"><source media="(max-width: 45rem)" srcset="shots/overview-phone-dark.webp" width="794" height="1520"><source media="(max-width: 60rem)" srcset="shots/overview-mid-dark.webp" width="1410" height="1320"><source media="(max-width: 75rem)" srcset="shots/overview-narrow-dark.webp" width="1800" height="1320"><img src="shots/overview-dark.webp" width="2200" height="1320" loading="lazy" decoding="async" alt="The Overview screen after the run above: up to 36.1 GB safe to reclaim and up to 95.0 GB more to review, on a bar with 267 GB of other data and 77.5 GB free; automatic cleaning is off; recent activity starts with that run: the uv cache at 11.8 GB, the pnpm store skipped and a worktree at 148 MB."></picture>
+          </div>
+          <div data-at="history">
+            <picture class="shot-light"><source media="(max-width: 45rem)" srcset="shots/history-phone-light.webp" width="794" height="1520"><source media="(max-width: 60rem)" srcset="shots/history-mid-light.webp" width="1410" height="1320"><source media="(max-width: 75rem)" srcset="shots/history-narrow-light.webp" width="1800" height="1320"><img src="shots/history-light.webp" width="2200" height="1320" loading="lazy" decoding="async" alt="The History screen: 14.0 GB freed and 6.58 GB moved to quarantine, filters by trigger, and the sample journal by day, the run above first under Today: the uv cache done at 11.8 GB, the pnpm store skipped and a worktree done at 148 MB, then earlier entries in quarantine, skipped, deleted and failed."></picture>
+            <picture class="shot-dark"><source media="(max-width: 45rem)" srcset="shots/history-phone-dark.webp" width="794" height="1520"><source media="(max-width: 60rem)" srcset="shots/history-mid-dark.webp" width="1410" height="1320"><source media="(max-width: 75rem)" srcset="shots/history-narrow-dark.webp" width="1800" height="1320"><img src="shots/history-dark.webp" width="2200" height="1320" loading="lazy" decoding="async" alt="The History screen: 14.0 GB freed and 6.58 GB moved to quarantine, filters by trigger, and the sample journal by day, the run above first under Today: the uv cache done at 11.8 GB, the pnpm store skipped and a worktree done at 148 MB, then earlier entries in quarantine, skipped, deleted and failed."></picture>
+          </div>
+        </div>
+      </div>
+      <figcaption class="caption" id="app-cap">Sample data from the app’s preview.<span class="stack"><span data-for="candidates">Candidates: the scan the run above acted on, as the run left it, with the removed worktree gone and the uv cache measured again at 31.4&nbsp;GB.</span><span data-for="overview">Overview: the same disk after the run above, which leads the latest activity.</span><span data-for="history">History: the journal, the run above first under Today. Each row opens to its time, its path, why it was skipped or failed, in the interface language, and its note, such as a removed worktree’s branch and commit.</span></span></figcaption>
+    </figure>
+    <ul class="facts-list ruled" role="list" data-reveal>
+      <li><h3>Stays in the tray</h3><p>Or the menu bar on macOS. Closing the window keeps it running and unloads the window: no web view stays in memory while it waits in the tray. One instance at a time, with no console window.</p></li>
+      <li><h3>Scans every 30 minutes by default</h3><p>In the background, and expires the quarantine. It cleans only what you allowed.</p></li>
+      <li><h3>Starts at login, if you ask</h3><p>A switch in Settings, off by default: “Start with Windows”, “Open at login” on macOS, “Start at login” on Linux. The app then starts in the tray, or the menu bar, with no window.</p></li>
+      <li><h3>In eight languages</h3><p>English, French, German, Spanish, Italian, Portuguese, Japanese and Simplified Chinese. The command line, the tray menu, the journal file and the MCP tools stay in English.</p></li>
+      <li><h3>A second opinion, if you ask</h3><p>Off by default. With your own Claude API key, each review item, up to 40, gets a leaning, likely unused, probably still used or unsure, and one sentence. It never changes a verdict or what is cleaned.</p></li>
+      <li><h3>Quarantine and Processes screens</h3><p>Each quarantine run with its size, items and expiry, to restore, or to delete now with a second click on the same button; and the leftover agent processes <code>sweep ps</code> lists, with the memory they hold.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section class="section ref" id="runs" aria-labelledby="h-runs">
+  <div class="wrap grid">
+    <div class="head" data-reveal>
+      <h2 id="h-runs">What sweep runs for you, and what it checks first</h2>
+      <p class="lead">The commands sweep starts to free space, each journaled before it runs and again with what it measured, and how it calls <code>git</code>.</p>
+    </div>
+    <p class="cmd-tag" data-reveal><code><span class="vh">Command: </span><span class="p" aria-hidden="true">$</span> sweep clean --apply</code></p>
+    <div class="journal-term plan-term" data-reveal><div class="terminal"><div class="terminal-bar"><span>sweep clean</span><span>the dry run before --apply, its last lines, abridged</span></div>
+<pre data-label="End of sweep clean for the run above">Dry run: nothing was changed. Re-run with --apply to clean these 3 item(s).
+
+Needs review. To include one, add its exact label:<span class="ap">--approve "Docker unused images"  (20.1 GB, No container uses these images; locally built ones must be rebuilt, and the space returns to Windows only once the data disk is compacted)</span><span class="ap">--approve "Docker data disk"  (16.4 GB, Virtual disk never shrinks on its own; compacting it stops Docker and its containers meanwhile, and asks for administrator rights)</span><span class="ap">--approve "target (ledger-cli)"  (6.4 GB, Ignored by git, in a repository with no commit or git activity for 30 days; the next build or install recreates it)</span><span class="ap dim">… and 4 more lines like these: npm cache, node_modules (web-app), Temp files, .venv (notebooks/etl)</span></pre></div></div>
+    <table class="data register" data-reveal>
+      <caption class="vh">Commands sweep runs, and the checks and limits around each</caption>
+      <thead><tr><th scope="col">Command</th><th scope="col">Before and around it</th></tr></thead>
+      <tbody>
+        <tr><th scope="row" abbr="uv and pnpm prunes"><code>uv cache prune</code><code>pnpm store prune</code><span class="tag"><span class="v safe">safe</span></span></th><td>Looked up in absolute folders only, never the current one. At most once in 24 hours, killed after 10 minutes. pnpm’s is skipped while pnpm or pnpx runs; uv’s waits on uv’s own cache lock. What it frees is the drop in the folder’s size, measured before and after, not read from its output.</td></tr>
+        <tr><th scope="row" abbr="git worktree remove"><code>git worktree remove</code><span class="tag"><span class="v safe">safe</span><span class="v review">review</span>9–10, once approved</span></th><td>Never <code>--force</code>. All ten checks run again just before; the branch and full commit id are journaled first, and the branch stays. An approval covers only “not in an agent folder” and “recently active”: if the recheck finds anything else, the worktree stays.</td></tr>
+        <tr><th scope="row" abbr="npm and pip cache cleaners"><code>npm cache clean --force</code><code>pip cache purge</code><span class="tag"><span class="v review">review</span></span></th><td>Only with <code>--approve</code> and the exact label. Skipped while npm or npx, pip or pip3 runs.</td></tr>
+        <tr><th scope="row" abbr="Docker prunes"><code>docker image prune --all --force</code><code>docker builder prune --force</code><span class="tag"><span class="v review">review</span>Windows</span></th><td>Only with <code>--approve</code>, always with <code>--context desktop-linux</code>: Docker Desktop’s own engine, whatever <code>DOCKER_HOST</code> points to. Never <code>docker system prune</code>, so no container or volume is touched. Skipped while a <code>docker</code> client runs. What a prune frees moves to the data disk row, for a compaction to hand back.</td></tr>
+        <tr><th scope="row" abbr="Compaction with diskpart"><span>Compaction with <code>diskpart</code></span><span class="tag"><span class="v review">review</span>Windows</span></th><td>Only from a run you start and approve by name, never from the background loop, and last in that run. Administrator rights cover two fixed <code>diskpart</code> commands, with no script file written; a disk path with any character other than ASCII letters and digits, spaces and <code>\ : . _ - ~</code> is refused, so a user folder with an accented name is compacted by hand. Stops Docker Desktop if it runs and starts it again whatever happens, then by default the containers that were running. It never runs <code>wsl --shutdown</code>. What it hands back is measured on the file.</td></tr>
+        <tr><th scope="row" abbr="Move to quarantine">Move to quarantine<span class="tag"><span class="v review">review</span>once approved</span></th><td>A rename into the state folder, never a copy: an item on another disk stays where it is and the failure is journaled. A build folder goes through all six of its checks just before, and moves as one item; Temp moves entry by entry. <code>sweep undo &lt;run&gt;</code> puts it back, never over something new: an item whose place is taken again, whose folder is gone, or whose purge was interrupted stays in quarantine, and the journal says why. <code>sweep purge --run &lt;run&gt;</code> frees it.</td></tr>
+        <tr><th scope="row" abbr="Every git call"><span>Every <code>git</code> call</span><span class="tag">scan and clean</span></th><td>With <code>core.fsmonitor=false</code>, hooks pointed at nothing, <code>GIT_OPTIONAL_LOCKS=0</code> and <code>GIT_NO_LAZY_FETCH=1</code>: neither a repository’s fsmonitor nor its hooks run, and a scan never rewrites an index. A partial clone never downloads missing objects from its remote with git 2.45 or later, or 2.39.4, 2.40.2, 2.41.1, 2.42.2, 2.43.4, 2.44.1 and later patches of those lines; an older git ignores that variable.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="section" id="journal" aria-labelledby="h-journal">
+  <div class="wrap grid">
+    <div class="head" data-reveal>
+      <h2 id="h-journal">Off by default, and always on the record</h2>
+      <p class="lead">Until you turn on automatic cleaning, the background loop, in the app or <code>sweep daemon</code>, only scans and purges quarantine runs past their retention, seven days by default.</p>
+    </div>
+    <div class="journal-term" data-reveal style="--i:1">
+      <div class="terminal">
+        <div class="terminal-bar"><span>sweep history</span><span>the run above, abridged</span></div>
+<pre data-label="Output of sweep history for the run above"><span class="j-meta"><span class="dim">2026-12-08 16:17Z</span>  run 1796746620318  manual  </span>run_tool_cleaner      11.8 GB  <span class="ok">freed</span>
+<span class="j-meta">                    </span><span class="dim">C:\Users\dev\AppData\Local\uv\cache</span>
+<span class="j-meta"><span class="dim">2026-12-08 16:17Z</span>  run 1796746620318  manual  </span>run_tool_cleaner         0 MB<span class="sk">  skipped: pnpm is running</span>
+<span class="j-meta">                    </span><span class="dim">C:\Users\dev\AppData\Local\pnpm\store</span>
+<span class="j-meta"><span class="dim">2026-12-08 16:18Z</span>  run 1796746620318  manual  </span>git_worktree_remove     148 MB  <span class="ok">freed</span>
+<span class="j-meta">                    </span><span class="dim">C:\Users\dev\Documents\Github\docs-site\.claude\worktrees\agent-77c1d0</span>
+<span class="j-meta">                    </span><span class="dim">branch agent-77c1d0 at 4f2a91c0d6e8b7a5c3d2<wbr>e1f0a9b8c7d6e5f4a3b2</span></pre>
+      </div>
+      <p class="side-note">The prune freed 11.8&nbsp;GB of a 43.2&nbsp;GB upper bound, and the journal keeps what was measured, not the estimate. A removed worktree cannot be restored, so the journal keeps its branch and full commit id. When a cleaner ends with a summary on its standard output, that last line, up to 200 characters, is kept beside the measured figure as a note, never instead of it.</p>
+    </div>
+    <ul class="points ruled" role="list" data-reveal>
+      <li><b>Opt-in per rule, safe items only.</b> Automatic cleaning takes the uv cache, the pnpm store or agent worktrees, each allowed by name. Review items always need a person.</li>
+      <li><b>A budget per pass.</b> 20&nbsp;GB by default. A worktree removal that would go past it is skipped for that pass, so a wrong verdict has a bounded cost. A cleaner is never stopped by it, but what it frees counts against it.</li>
+      <li><b>Intent first.</b> Each action is written to a local journal and synced before the disk is touched, then again with what was measured: freed, quarantined, skipped or failed. An action cut off by a crash shows in <code>sweep history</code> as pending, with its path.</li>
+      <li><b>A quarantine is a move.</b> Restorable with <code>sweep undo</code> for seven days by default. It frees space only when the run is purged, by the loop or now with <code>sweep purge --run &lt;run&gt;</code>.</li>
+      <li><b>A summary per run.</b> Each <code>--apply</code> ends with one line: the run id, what went to quarantine (still on disk until purged) with the exact <code>sweep undo</code> and <code>sweep purge --run</code> commands for that run, and what was freed.</li>
+      <li><b>One run at a time.</b> The app’s background loop, <code>sweep daemon</code>, <code>sweep clean --apply</code>, <code>undo</code> and <code>purge</code> share one lock in the state folder; a second one stops with “another sweep instance is running” instead of acting on the same items, and the session-end hook waits for it.</li>
+      <li><b>One line per pass.</b> <code>sweep daemon</code> prints the free space, safe and review totals, items cleaned, what it quarantined and freed, how many quarantine runs it purged, and <code>LOW SPACE</code> under <code>alert_free_gb</code>.</li>
+      <li><b>A fresh scan before acting.</b> No clean, from the command line, the app or the loop, plans from the saved report: it scans again first, then checks each worktree and build folder once more just before it goes. In the app, only the rows you ticked go: a safe item that first appears in that rescan waits for your next look.</li>
+    </ul>
+    <table class="data reasons" data-reveal>
+      <caption><h3 class="cap">Why an action is skipped or fails, in the journal’s words</h3></caption>
+      <thead><tr><th scope="col">Journal reason</th><th scope="col">When</th></tr></thead>
+      <tbody>
+        <tr><th scope="row"><code>&lt;tool&gt; is running</code></th><td>pnpm or pnpx, npm or npx, pip or pip3, or a <code>docker</code> client is running; uv’s cleaner waits on uv’s own cache lock instead.</td></tr>
+        <tr><th scope="row"><code>this cleaner already ran in the last 24 h</code></th><td>That cleaner started on the same item in the past day, whether it finished, failed or never reported back.</td></tr>
+        <tr><th scope="row"><code>&lt;tool&gt; was not found on PATH</code></th><td>No such program in an absolute folder of the search path, which on macOS and Linux also holds the tool folders listed under <a href="#limits">Limits</a>.</td></tr>
+        <tr><th scope="row"><code>could not read the process table</code></th><td>The running check cannot run, so neither does the cleaner.</td></tr>
+        <tr><th scope="row"><code>could not read the branch and commit to journal</code></th><td>A worktree stays when its branch and commit cannot be read: without them it could not be recreated.</td></tr>
+        <tr><th scope="row"><code>verdict is not safe: …</code></th><td>The session-end hook gave up: two minutes after the session ended, the worktree it started in was still not safe, for example because another session works in the repository; the reason follows.</td></tr>
+        <tr><th scope="row"><code>no longer safe: …</code></th><td>The recheck just before removal no longer finds the worktree safe or, for one you approved, finds a reason other than checks 9 and 10; the reason follows.</td></tr>
+        <tr><th scope="row"><code>no longer eligible: …</code></th><td>A build folder failed one of its six checks just before the move; the reason follows.</td></tr>
+        <tr><th scope="row"><code>on a different disk than the quarantine folder (…); it stays where it was</code></th><td>A move to quarantine is a rename, never a copy: an item on another volume than the state folder stays in place; journaled as failed.</td></tr>
+        <tr><th scope="row"><code>larger than what is left of the automatic cleaning budget</code></th><td>In an automatic pass, a worktree removal would go past what is left of <code>max_auto_bytes_per_tick_gb</code>.</td></tr>
+        <tr><th scope="row"><code>timed out after 600 s and was killed</code></th><td>A cleaner still running after 10 minutes, ended with the programs it started; journaled as failed.</td></tr>
+        <tr><th scope="row"><code>exit code: &lt;n&gt;</code></th><td>The cleaner failed without printing an error (<code>exit status: &lt;n&gt;</code> on macOS and Linux); when it prints one, the journal keeps that output instead, up to 500 characters. Journaled as failed.</td></tr>
+        <tr><th scope="row"><code>the disk is still in use; another WSL distribution may keep it open (…), then try again</code></th><td>Windows. 150 seconds after Docker stopped, something still held the data disk: nothing is compacted, Docker starts again if it was running, and <code>wsl --shutdown</code>, which stops every distribution, is left to you; journaled as failed.</td></tr>
+        <tr><th scope="row"><code>original path exists again</code></th><td><code>sweep undo</code> never writes over something new: the item stays in quarantine.</td></tr>
+        <tr><th scope="row"><code>the folder it came from no longer exists (…); the item stays in quarantine</code></th><td>The parent folder is not recreated, so a <code>node_modules</code> never comes back without its repository; journaled as failed.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="section band" id="network" aria-labelledby="h-network">
+  <div class="wrap grid">
+    <div class="head" data-reveal>
+      <h2 id="h-network">Read-only for agents, quiet on the network</h2>
+      <p class="lead">No account, no telemetry, no crash reports and no open network port. Agents get four read-only tools that take no arguments and never start a scan, and only you can turn on what cleans.</p>
+    </div>
+    <p class="cmd-tag" data-reveal><code><span class="vh">Command: </span><span class="p" aria-hidden="true">$</span> sweep mcp</code></p>
+    <div class="tables">
+      <div>
+        <table class="data" data-reveal>
+          <caption><h3 class="cap">What an agent can see, and the one hook that acts</h3></caption>
+          <thead><tr><th scope="col">Tool or hook</th><th scope="col">What it does</th></tr></thead>
+          <tbody>
+            <tr><th scope="row"><code>disk_status</code></th><td>Free and total space on the volume of your home folder, how much is safe or in review, and the scan’s age.</td></tr>
+            <tr><th scope="row"><code>cleanup_candidates</code></th><td>Label, path, size, verdict, reason and action of each item of the last scan. With no saved scan, this tool and <code>disk_status</code> answer “No scan yet. Ask the user to run <code>sweep scan</code>.”</td></tr>
+            <tr><th scope="row"><code>cleanup_history</code></th><td>The 50 latest journal results, newest first; intents are left out.</td></tr>
+            <tr><th scope="row"><code>leftover_processes</code></th><td>Agent processes whose launcher is gone, or whose launcher’s PID was reused, with the memory they hold, reduced to program and script: <code>node.exe C:\app\server.js <span class="nw">--token</span> s3cret</code> becomes <code>node server.js</code>.</td></tr>
+            <tr><th scope="row"><code>sweep hook</code></th><td>At session start, one line when free space is under <code>alert_free_gb</code>. Otherwise nothing.</td></tr>
+            <tr><th scope="row"><code>sweep session-end</code></th><td>Opt-in. When a session really ends (exit or logout, not clear or resume), waits up to two minutes for it to leave, then removes the worktree it started in if every check but the age one passes. Same journal, trigger <code>session</code>, branch kept.</td></tr>
+          </tbody>
+        </table>
+        <figure class="hook-line" data-reveal aria-labelledby="hook-cap">
+          <figcaption id="hook-cap">What <code>sweep hook</code> adds at session start when free space is under <code>alert_free_gb</code>. On the sample machine, with 65.6&nbsp;GB free, it says nothing.</figcaption>
+<pre>Disk space is low: <var>N.N GB</var> free. Avoid creating large caches or extra worktrees, and tell the user they can run `sweep clean` to review what is reclaimable.</pre>
+        </figure>
+        <figure class="hook-line" data-reveal aria-labelledby="mcp-cap">
+          <figcaption id="mcp-cap">The MCP line <code>sweep install</code> prints, for you to run yourself. The two session hooks follow as JSON for your Claude Code settings, the session-end one marked optional because it changes the disk.</figcaption>
+<pre>claude mcp add sweep -- "<var>path to sweep</var>" mcp</pre>
         </figure>
       </div>
-    </section>
-
-    <section class="section" id="problem" aria-labelledby="problem-title">
-      <div class="wrap section-grid">
-        <div>
-          <span class="label">The problem</span>
-          <h2 id="problem-title">Agents create a lot, and clean up very little.</h2>
-        </div>
-        <div>
-          <div class="prose">
-            <p>Every agent session can add a worktree, a virtual environment, a package cache entry, a browser build for tests, and a few background processes. Each of those is reasonable on its own. After a few months of parallel sessions the drive is full and nobody remembers which folder still matters.</p>
-            <p>Generic cleaners sort by size. Size does not tell you whether a worktree holds a commit that exists nowhere else, or whether a session is still running inside it.</p>
-          </div>
-          <dl class="figures block">
-            <div><dt>uv cache</dt><dd><span>up to</span> 43.2 GB</dd></div>
-            <div><dt>Docker data disk</dt><dd><span>up to</span> 36.5 GB</dd></div>
-            <div><dt>Android emulator images</dt><dd>22.7 GB</dd></div>
-            <div><dt>Three items, one machine</dt><dd><span>up to</span> 102.4 GB</dd></div>
-          </dl>
-          <p class="note block">Example figures, the three largest items of the scan above. "Up to" marks an upper bound, shown as ≤ in the terminal: a prune only drops entries that nothing references.</p>
-        </div>
+      <div>
+        <table class="data" data-reveal style="--i:1">
+          <caption><h3 class="cap">What leaves your machine</h3></caption>
+          <thead><tr><th scope="col">When</th><th scope="col">What is sent, and where</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Update check</th><td>Desktop app only, not from a Linux <code>.deb</code> or <code>.rpm</code> copy: about a minute after start, then daily unless you turn it off, and each time you press Check now in Settings. A request for <code>latest.json</code> to GitHub, which sees your IP address and user agent. Nothing about your disk or files.</td></tr>
+            <tr><th scope="row">Install</th><td>Only when you press Install: the package, signed with sweep’s update key, from GitHub’s release assets.</td></tr>
+            <tr><th scope="row">Ask Claude</th><td>Off by default, and only when you press it: up to 40 review items, each with its label, kind, size and English reason, plus the interface language, to <code>api.anthropic.com</code> (Claude Haiku) with your own key and on your own Anthropic bill; the key is kept in the system credential store. A label can name a folder, repository or WSL distribution; a worktree’s reason can name up to three ignored files inside it. Never an item’s path or file contents. The answer stays in memory until the next scan or clean. The advice never changes what is cleaned.</td></tr>
+            <tr><th scope="row">MCP tools</th><td>When an agent you registered calls them, what they return reaches that agent’s provider: the last scan with every item’s full path, the 50 latest journal results with their paths, and leftover processes reduced to program and script.</td></tr>
+            <tr><th scope="row">App window</th><td>Nothing. Its content security policy, <code class="nw">default-src 'self'</code>, lets it load no script, font or image from the network; the update check and Ask Claude go out from the app’s Rust side, as described above.</td></tr>
+            <tr><th scope="row">Anything else</th><td>Nothing. The command line contains no network code, and the <code>git</code> commands it runs never fetch, even in a partial clone, with a git that honours <code>GIT_NO_LAZY_FETCH</code> (versions under <a href="#runs">What sweep runs</a>). The MCP server, <code class="nw">sweep mcp</code>, talks over stdin and stdout, and <code>sweep install</code> only prints the commands to register it.</td></tr>
+          </tbody>
+        </table>
+        <p class="side-note" data-reveal>To scan, sweep reads sizes and dates in tool folders, git state, the process table (names, command lines, working directories, memory and start times, plus owners and executable paths on macOS and Linux) and the <code>.json</code> entries of Claude Code’s session registry, never the <code>.key</code> files beside them.</p>
+        <p class="side-note" data-reveal>Apart from those registry entries and its own state files, the only contents sweep opens are a worktree’s ignored files and their copies in the main checkout, compared byte for byte in memory, at most 64&nbsp;MiB a path, and never stored or sent; it never opens your source files, documents or session transcripts; the <code>git status</code> it runs reads working files to compare them with the index, as git always does, and reports only their state.</p>
+        <p class="side-note" data-reveal>The <a href="privacy.html">privacy policy</a> lists all of it, what sweep stores and where, and how to delete everything; it also covers the one request this page makes, to GitHub, for the latest release.</p>
       </div>
-    </section>
-
-    <section class="section" id="verdicts" aria-labelledby="verdicts-title">
-      <div class="wrap section-grid">
-        <div>
-          <span class="label">How it decides</span>
-          <h2 id="verdicts-title">Three verdicts. A failed check never becomes "safe".</h2>
-        </div>
-        <div>
-          <div class="prose">
-            <p>Each candidate gets one verdict. <strong class="v-safe">safe</strong> means every deterministic check passed. <strong class="v-review">review</strong> means a person has to decide, and sweep acts only if you name the item exactly. <strong class="v-keep">keep</strong> means sweep will not act on it, and lists it so you can see why.</p>
-            <p>A git worktree goes through the gates below, in this order. A check that cannot run, because git state, the session registry or the process table is unreadable, yields review at that point, never safe. Every gate runs again immediately before a removal.</p>
-          </div>
-
-          <div class="table-scroll block" tabindex="0" role="region" aria-label="Worktree gates">
-            <table class="gates">
-              <thead>
-                <tr><th scope="col">#</th><th scope="col">Gate</th><th scope="col">If it trips</th></tr>
-              </thead>
-              <tbody>
-                <tr><th scope="row">1</th><td>Worktree is locked by git</td><td class="verdict v-keep">keep</td></tr>
-                <tr><th scope="row">2</th><td>A live Claude Code session is running in it, or in a folder containing it, up to its repository's root when it lies inside the repository</td><td class="verdict v-keep">keep</td></tr>
-                <tr><th scope="row">3</th><td>Any running process has its working directory inside it</td><td class="verdict v-keep">keep</td></tr>
-                <tr><th scope="row">4</th><td>A rebase, merge, cherry-pick, revert or bisect is in progress</td><td class="verdict v-keep">keep</td></tr>
-                <tr><th scope="row">5</th><td>Uncommitted or untracked files exist</td><td class="verdict v-keep">keep</td></tr>
-                <tr><th scope="row">6</th><td>Commits exist on no remote and on no other local branch, unless the default branch already holds every file the branch changed, as after a squash merge</td><td class="verdict v-keep">keep</td></tr>
-                <tr><th scope="row">7</th><td>Ignored files that a build cannot recreate, such as <code>.env</code> or a local database</td><td class="verdict v-review">review, by hand only</td></tr>
-                <tr><th scope="row">8</th><td>Session registry or process working directories could not be read</td><td class="verdict v-review">review, by hand only</td></tr>
-                <tr><th scope="row">9</th><td>Not inside an agent-managed worktree folder</td><td class="verdict v-review">review</td></tr>
-                <tr><th scope="row">10</th><td>Active within the minimum age (3 days by default)</td><td class="verdict v-review">review</td></tr>
-              </tbody>
-              <tfoot>
-                <tr><td></td><td>All ten pass</td><td class="verdict v-safe">safe</td></tr>
-              </tfoot>
-            </table>
-          </div>
-
-          <div class="prose block">
-            <p>Gate 7 is stricter than an ordinary review. <code>git worktree remove</code> deletes ignored files, and they have no other copy and no undo. sweep never removes such a worktree itself, approved or not: it lists the files and the command to run once you have saved what you need. Ignored folders that a build or install recreates, such as <code>node_modules</code> or <code>target</code> at the top level, or deeper next to the project file that explains them, do not count.</p>
-            <p>Caches follow a simpler rule. Only cleaners that drop unreferenced entries are safe: <code>uv cache prune</code> and <code>pnpm store prune</code>. Anything that wipes a whole cache, anything that takes hours to download again, and anything that may hold your own data is review, usually with a manual hint instead of an action.</p>
-            <p>Build output is review as well, and it can be approved. A git-ignored <code>node_modules</code>, <code>target</code> or <code>.venv</code> is listed when its repository had no git activity for 30 days and nobody is working in it. Once you approve its exact label, sweep checks again, immediately before acting, that it is still a plain directory, still ignored by git, untouched for 24 hours, in a repository that is still inactive, with no live session and no process sitting in it. Only then is it moved to quarantine, as one item. A check that cannot run leaves the folder in place.</p>
-            <p>So three things can be safe today: the uv cache, the pnpm store, and an agent worktree that passes all ten gates. Everything else waits for a person.</p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="never" aria-labelledby="never-title">
-      <div class="wrap section-grid">
-        <div>
-          <span class="label">Boundaries</span>
-          <h2 id="never-title">What it never touches.</h2>
-        </div>
-        <div>
-          <dl class="rows">
-            <div><dt>Anything with a keep verdict</dt><dd>No flag overrides keep. <code>--approve</code> takes the exact label of a review item that has an executable action; a fragment matches nothing, and the dry run lists the labels that can be approved.</dd></div>
-            <div><dt>Branches and the main worktree</dt><dd>Removing a linked worktree leaves its branch in place. The main worktree of a repository is never a candidate.</dd></div>
-            <div><dt>Uncommitted work</dt><dd>Worktrees are removed with <code>git worktree remove</code>, without <code>--force</code>. If a file appeared since the last check, git refuses and sweep records the failure.</dd></div>
-            <div><dt>Ignored files with no other copy</dt><dd>A worktree holding a <code>.env</code>, a local database or any other ignored file a build cannot recreate is left for you to remove by hand.</dd></div>
-            <div><dt>Agent memory folders</dt><dd>Session history is measured and reported for review. Memory folders are skipped by name whatever their age, and sweep has no action that deletes transcripts.</dd></div>
-            <div><dt>Links and junctions</dt><dd>Symbolic links and junctions are never followed, and never moved to quarantine on their own: a build folder that is itself a link is not a candidate. Links inside a folder that is moved go with it, untouched.</dd></div>
-            <div><dt>Running processes</dt><dd><code>sweep ps</code> lists leftover agent processes and the memory they hold. There is no command that ends one.</dd></div>
-            <div><dt>Anything, on an agent's request</dt><dd>The MCP tools and the SessionStart hook are read-only. An agent can see the scan; it cannot start a clean. The one hook that acts is the opt-in SessionEnd hook: when a session ends, it removes that session's own worktree only if it passes every gate, through the same checks and journal as a manual clean.</dd></div>
-            <div><dt>Unknown locations</dt><dd>sweep reports a fixed list of known tool locations and the repositories it finds. It does not hunt for large files across the drive.</dd></div>
-          </dl>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="journal" aria-labelledby="journal-title">
-      <div class="wrap section-grid">
-        <div>
-          <span class="label">Autonomy</span>
-          <h2 id="journal-title">Off by default, opt-in per rule, and always on the record.</h2>
-        </div>
-        <div>
-          <ol class="steps">
-            <li><span><strong>The background loop only scans</strong> until you turn on automatic cleaning. Even then it cleans nothing until you allow rules by name: <code>"uv cache"</code>, <code>"pnpm store"</code>, or <code>"Agent worktrees"</code>, which covers every agent worktree with a safe verdict.</span></li>
-            <li><span><strong>Only safe items are eligible.</strong> Review items need a manual run and an <code>--approve</code> with their exact label.</span></li>
-            <li><span><strong>Each pass has a budget</strong> of 20 GB by default for worktree removals and quarantine moves, so a wrong verdict has a bounded cost. Tool cleaners are outside it: a prune only drops what nothing references. A cleaner is skipped while its tool is running, and runs at most once in 24 hours.</span></li>
-            <li><span><strong>Intent is written first.</strong> Each action is appended to a local journal and synced to disk before the disk is touched, then again with its result: freed, quarantined, skipped or failed.</span></li>
-            <li><span><strong>Quarantine is a move, not a delete.</strong> Quarantined items stay restorable with <code>sweep undo</code> for 7 days by default. Only when automatic cleaning is on, and free space falls under a threshold you set, the oldest runs are released early, one at a time, and never those younger than one hour.</span></li>
-          </ol>
-
-          <div class="term block">
-            <div class="term-head"><span>PowerShell</span><span>journal</span></div>
-            <pre tabindex="0" role="region" aria-label="Example output of sweep history"><span class="prompt">PS C:\Users\dev&gt;</span> sweep history
-2026-12-08 16:05Z  run 1796745900318  manual  run_tool_cleaner      18.4 GB  freed
-<span class="path">                    C:\Users\dev\AppData\Local\uv\cache</span>
-2026-12-08 16:06Z  run 1796745900318  manual  quarantine             412 MB  quarantined
-<span class="path">                    C:\Users\dev\AppData\Local\Temp\playwright-artifacts-Xk2q</span>
-2026-12-08 16:06Z  run 1796745900318  manual  git_worktree_remove     1.4 GB  freed
-<span class="path">                    C:/Users/dev/.cursor/worktrees/api/tidy-logs
-                    branch tidy-logs at 9f2c1e7ab04d5c63e81f0a7d2b9c4e56a3d8f012</span>
-2026-12-15 16:35Z  run 1796745900318  daemon  purge                  412 MB  purged
-<span class="path">                    C:\Users\dev\AppData\Local\sweep\quarantine\1796745900318</span></pre>
-          </div>
-          <p class="note block">This run was <code>sweep clean --apply --approve "Temp files"</code>: the Temp entry was quarantined because it was named, then purged by the background loop seven days later. The uv prune freed 18.4 GB of the 43.2 GB upper bound: the journal records what was measured, not what was estimated. A removed worktree is not restorable, so its branch and commit are written down. Intent lines, which the journal writes before each action, are left out of this excerpt.</p>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="background" aria-labelledby="background-title">
-      <div class="wrap section-grid">
-        <div>
-          <span class="label">In the background</span>
-          <h2 id="background-title">A tray app, and read-only tools for your agents.</h2>
-        </div>
-        <div>
-          <dl class="rows">
-            <div><dt>Tray app</dt><dd>The desktop app keeps running in the tray when its window is closed. It scans on an interval (30 minutes by default), expires the quarantine, and cleans the rules you allowed if automatic cleaning is on. It never opens a console window, and only one instance runs.</dd></div>
-            <div><dt>Start with Windows</dt><dd>A switch in Settings adds a per-user entry to the Windows Run registry key. At sign-in the app starts in the tray, without a window. Turning the switch off removes the entry.</dd></div>
-            <div><dt>Console equivalent</dt><dd><code>sweep daemon</code> runs the same loop in a terminal, and <code>sweep daemon --once</code> runs a single pass.</dd></div>
-            <div><dt>Low disk space</dt><dd>Under the alert threshold (50 GB free by default) the tray tooltip says so after the next background pass and the free-space figure in the app sidebar is highlighted. There is no pop-up notification.</dd></div>
-            <div><dt>MCP server</dt><dd><code>sweep mcp</code> gives an agent four read-only tools: disk status, cleanup candidates, cleanup history and leftover processes. They read the last saved scan and never start one.</dd></div>
-            <div><dt>Session hook</dt><dd><code>sweep hook</code> is a Claude Code SessionStart hook. When space is low it tells the agent so in one line; otherwise it prints nothing.</dd></div>
-            <div><dt>Session end hook</dt><dd><code>sweep session-end</code> is an optional Claude Code SessionEnd hook, and the only one that changes the disk. When a session really ends, it removes the linked worktree the session was started in, but only once every gate passes, the session's end standing in for the minimum age. A worktree that is dirty, holds commits found nowhere else or is still in use stays, and the journal says why.</dd></div>
-            <div><dt>Registration</dt><dd>The MCP server and the hooks do nothing until you register them. <code>sweep install</code> prints the commands and changes nothing itself.</dd></div>
-          </dl>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="install" aria-labelledby="install-title">
-      <div class="wrap section-grid">
-        <div>
-          <span class="label">Install</span>
-          <h2 id="install-title">Download a release, or build from source.</h2>
-        </div>
-        <div>
-          <div class="prose">
-            <p>Releases, when available, are on the <a href="https://github.com/jrmy-dev/sweep/releases">GitHub releases page</a>: a zip with <code>sweep.exe</code> and an installer for the desktop app. The binaries are not code-signed yet, so Windows SmartScreen will warn on first run. Code signing, winget and Scoop packages are planned.</p>
-            <p>To build from source you need a recent stable Rust toolchain and Git on your <code>PATH</code>.</p>
-          </div>
-          <div class="term block">
-            <div class="term-head"><span>PowerShell</span><span>from the repository root</span></div>
-            <pre tabindex="0" role="region" aria-label="Build commands">cargo build --release
-.\target\release\sweep.exe scan            <span class="dim"># read-only</span>
-.\target\release\sweep.exe clean           <span class="dim"># dry run: prints the plan</span>
-.\target\release\sweep.exe clean --apply   <span class="dim"># acts on safe items only</span>
-.\target\release\sweep.exe history</pre>
-          </div>
-          <div class="prose block">
-            <p>The desktop app lives in <code>app/</code> and builds with pnpm and the Tauri CLI: <code>pnpm install</code>, then <code>pnpm tauri build</code>. See the <a href="https://github.com/jrmy-dev/sweep/blob/main/README.md">README</a> for the full command list and configuration keys.</p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="faq" aria-labelledby="faq-title">
-      <div class="wrap section-grid">
-        <div>
-          <span class="label">FAQ</span>
-          <h2 id="faq-title">Honest answers.</h2>
-        </div>
-        <div class="faq">
-          <div>
-            <h3>Why not just delete?</h3>
-            <p>Because the expensive mistakes are quiet ones: an ignored <code>.env</code>, a commit that was never pushed, a cache an install is reading right now. Deleting a tool's cache files by hand can also leave its index inconsistent. sweep uses the owning tool's cleaner, <code>git worktree remove</code> without force, or a quarantine move it can reverse.</p>
-          </div>
-          <div>
-            <h3>Does it send my data anywhere?</h3>
-            <p>Not on its own. There is no telemetry and no account. The journal, configuration, last scan and quarantine stay in a folder under your local app data. If you register the MCP server with an agent, that agent can read sizes, paths, verdicts, history and a shortened process list, and handles them like anything else it reads; see the <a href="privacy.html">privacy page</a>. The desktop app can also ask Claude for a second opinion on review items: it is off by default, uses your own API key, runs only when you press "Ask Claude", sends each item's label, kind, size and reason (never the item's path or file contents), and only shows advice that never changes what is cleaned.</p>
-          </div>
-          <div>
-            <h3>Can an agent clean for me?</h3>
-            <p>No. The MCP tools are read-only, and the SessionStart hook only prints a warning. Cleaning takes a person running <code>sweep clean --apply</code> or pressing the button in the app, the background loop acting on the safe rules you allowed in the settings, or, if you added it, the SessionEnd hook removing the worktree of a session that just ended once every gate passes.</p>
-          </div>
-          <div>
-            <h3>How do I clean a review item?</h3>
-            <p>Run <code>sweep clean</code> without <code>--apply</code>: the dry run ends with the review items that can be approved, each with its flag, for example <code>--approve "npm cache"</code> or <code>--approve "node_modules (web-app)"</code>. In the app, tick the row. The label has to match exactly; a fragment matches nothing. Items that only carry a manual hint cannot be approved, and neither can a worktree holding ignored files that a build cannot recreate: sweep tells you what to check and leaves the removal to you.</p>
-          </div>
-          <div>
-            <h3>What about RAM?</h3>
-            <p><code>sweep ps</code> lists agent runtimes whose launcher is gone, with their memory, uptime and command line. It never ends a process, automatically or otherwise: some services detach on purpose, and sweep cannot tell which.</p>
-          </div>
-          <div>
-            <h3>Can I undo a clean?</h3>
-            <p>Partly, and it depends on the action. Quarantined items go back with <code>sweep undo</code>, or from the app, until they are purged. A tool cleaner's work cannot be undone, but those caches refill on demand. A removed worktree is recreated from its branch, which is left in place and recorded in the journal.</p>
-          </div>
-          <div>
-            <h3>Why did the disk not get any emptier after a quarantine?</h3>
-            <p>A quarantine is a rename on the same volume. Space is only released when the quarantine is purged: after the retention period, with <code>sweep purge</code>, or for one run at once with <code>sweep purge --run</code> or Delete now in the app. The output keeps "quarantined" and "freed" as separate numbers for that reason. Files that are hard-linked elsewhere, as pnpm does from its store into <code>node_modules</code>, only release their space once the last link is gone.</p>
-          </div>
-          <div>
-            <h3>Which agents and platforms are covered?</h3>
-            <p>Windows 11 is the only target today. Live-session detection reads the Claude Code session registry; sessions of other agents are caught by the generic check on process working directories. Agent-managed worktree folders of Claude Code, Codex, Cursor and opencode are recognised. Worktrees anywhere else are never rated safe.</p>
-          </div>
-          <div>
-            <h3>Which languages does it speak?</h3>
-            <p>The desktop app ships in English, French, Spanish, German, Portuguese, Italian, Japanese and Simplified Chinese. It picks the language from your system at launch, and you can change it in Settings. Verdict reasons and manual hints show in that language too. The command line, the journal and the MCP tools stay in English, and a scan saved by an older version shows its reasons in English until the next scan.</p>
-          </div>
-        </div>
-      </div>
-    </section>
-  </main>
-
-  <footer class="site-foot">
-    <div class="wrap">
-      <p>sweep is dual-licensed under MIT or Apache-2.0, at your option. Copyright 2026 Jérémy (jrmy-dev).</p>
-      <ul>
-        <li><a href="https://github.com/jrmy-dev/sweep/blob/main/README.md">README</a></li>
-        <li><a href="privacy.html">Privacy</a></li>
-        <li><a href="https://github.com/jrmy-dev/sweep/blob/main/SECURITY.md">Security</a></li>
-        <li><a href="https://github.com/jrmy-dev/sweep/blob/main/CONTRIBUTING.md">Contributing</a></li>
-      </ul>
     </div>
-  </footer>
+  </div>
+</section>
+
+<section class="section ref" id="limits" aria-labelledby="h-limits">
+  <div class="wrap grid">
+    <div class="split-l stick" data-reveal>
+      <h2 id="h-limits">What sweep still doesn’t do</h2>
+      <p class="lead">Known gaps, by system. A wrong path means a missing row, or one whose size and measured gain are wrong, never a wrong clean: the cache cleaners are the tools’ own commands, which find their own folders.</p>
+    </div>
+    <ul class="split-r limits-list ruled" role="list" data-reveal style="--i:1">
+      <li><span class="os-tag">Windows · macOS</span><p>Installers carry no Windows code-signing certificate and no Apple notarization (updates are checked against sweep’s own key): SmartScreen warns, and macOS blocks the first launch until you allow it.</p></li>
+      <li class="os-start"><span class="os-tag">Windows</span><p>A process running as administrator or as a service hides its working directory, and a working directory is not an open file: check 3 sees neither. Git still refuses to remove a worktree with uncommitted files.</p></li>
+      <li class="os-start"><span class="os-tag">macOS · Linux</span><p>Docker, WSL, Temp and crash dumps are not measured. Those rules are off rather than guessed.</p></li>
+      <li><span class="os-tag"><span class="vh">macOS · Linux</span></span><p>An open file can still be moved, so build output relies on 24 hours without a change inside, 30 days without git activity, live Claude Code sessions and the working directories of running processes.</p></li>
+      <li><span class="os-tag"><span class="vh">macOS · Linux</span></span><p><code>sweep ps</code> may also list a service that launchd or systemd started on purpose; it only lists, never ends.</p></li>
+      <li><span class="os-tag"><span class="vh">macOS · Linux</span></span><p>Tool locations are newer and checked on fewer machines. Started from the Finder, a menu or at login, the app gets a short system <code>PATH</code>, so sweep also looks for cleaners in <code>/opt/homebrew/bin</code> (macOS), <code>/usr/local/bin</code>, <code>~/.local/bin</code>, <code>~/.cargo/bin</code>, <code>~/.bun/bin</code>, pnpm’s folder, <code>~/.volta/bin</code> and <code>/snap/bin</code> (Linux). Tools installed through nvm are found only by the command line run from a shell.</p></li>
+      <li class="os-start"><span class="os-tag">macOS</span><p>The first scan asks for access to Documents when repositories live there; if you refuse, nothing in them is proposed.</p></li>
+      <li><span class="os-tag"><span class="vh">macOS</span></span><p>With repositories in an iCloud Drive folder set to optimize storage, comparing a worktree’s ignored files with the main checkout can download files iCloud had evicted.</p></li>
+      <li><span class="os-tag"><span class="vh">macOS</span></span><p>“Open at login” refuses a copy run from the disk image, or one macOS runs from a temporary location (App Translocation): keep the app in Applications.</p></li>
+      <li><span class="os-tag"><span class="vh">macOS</span></span><p>An update installs only where you can replace the app yourself; in a folder you cannot write to, the app says to download the new version instead.</p></li>
+      <li class="os-start"><span class="os-tag">Linux</span><p>Only the AppImage updates itself: a <code>.deb</code> or <code>.rpm</code> copy never checks for updates, and Settings says so; install each new package yourself. GNOME needs the AppIndicator extension for the tray icon. glibc 2.35 or later.</p></li>
+      <li><span class="os-tag"><span class="vh">Linux</span></span><p>No arm64 build yet: build from source there. Trays have no tooltip and pass no click to the app: the first line of the menu carries the free space and the low-space warning.</p></li>
+      <li><span class="os-tag"><span class="vh">Linux</span></span><p>If the window stays blank (some NVIDIA drivers, Wayland), start the app with <code>WEBKIT_DISABLE_DMABUF_RENDERER=1</code>. Saving the Claude API key needs a running Secret Service, such as GNOME Keyring or KWallet.</p></li>
+      <li class="os-start"><span class="os-tag">All</span><p>Live sessions come from Claude Code’s session registry; Codex and Cursor are seen through the folders their processes run in.</p></li>
+      <li><span class="os-tag"><span class="vh">All</span></span><p>Repositories are searched one level deep in <code>~/Documents/Github</code>, <code>~/source/repos</code>, <code>~/code</code>, <code>~/dev</code> and <code>~/projects</code> (plus <code>Developer</code>, <code>src</code>, <code>git</code> and <code>workspace</code> on macOS; <code>src</code>, <code>git</code> and <code>workspace</code> on Linux), and in <code>SWEEP_REPO_ROOTS</code>, separated by <code>;</code> on every system.</p></li>
+      <li><span class="os-tag"><span class="vh">All</span></span><p>Cache folders follow the tools’ own overrides: <code>UV_CACHE_DIR</code>, <code>PIP_CACHE_DIR</code>, <code>NPM_CONFIG_CACHE</code>, <code>CARGO_HOME</code>, <code>GRADLE_USER_HOME</code>, <code>GOCACHE</code>, and <code>ANDROID_HOME</code> or <code>ANDROID_SDK_ROOT</code>; on Linux, <code>XDG_CACHE_HOME</code> and <code>XDG_DATA_HOME</code> when absolute, and uv’s cache follows <code>XDG_CACHE_HOME</code> on macOS too. pnpm’s <code>store-dir</code>, <code>HF_HOME</code> and <code>OLLAMA_MODELS</code> are not read.</p></li>
+      <li><span class="os-tag"><span class="vh">All</span></span><p>A quarantined <code>node_modules</code> whose files pnpm hard-linked frees nothing until the last link goes, for example after <code>pnpm store prune</code>.</p></li>
+      <li><span class="os-tag"><span class="vh">All</span></span><p>Sizes are in binary units, 1 GB being 1024³ bytes; Finder and GNOME count in decimal.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section class="section ref" id="defaults" aria-labelledby="h-defaults">
+  <div class="wrap grid">
+    <div class="head" data-reveal>
+      <h2 id="h-defaults">Every setting, and every limit fixed in the code</h2>
+      <p class="lead">Stored in <code>config.toml</code> in the state folder, beside the journal and the quarantine. <code>sweep config</code> prints the path of the file and the values in use; out-of-range values are clamped, and the app shows the same settings.</p>
+    </div>
+    <p class="cmd-tag" data-reveal><code><span class="vh">Command: </span><span class="p" aria-hidden="true">$</span> sweep config</code></p>
+    <table class="data defaults" data-reveal>
+      <caption class="vh">Settings, their default and allowed range</caption>
+      <thead><tr><th scope="col">Setting</th><th scope="col">Default</th><th scope="col">Range</th><th scope="col">What it does</th></tr></thead>
+      <tbody>
+        <tr><th scope="row"><code>auto_clean</code></th><td class="num">off</td><td class="range"></td><td>Lets the background loop clean the rules named in <code>auto_clean_rules</code>, which starts empty. The rules are <code class="nw">"uv cache"</code>, <code class="nw">"pnpm store"</code> and <code class="nw">"Agent worktrees"</code>, for every safe agent worktree, each spelled exactly, letter case included; a review label listed there does nothing.</td></tr>
+        <tr><th scope="row"><code>scan_interval_minutes</code></th><td class="num">30 min</td><td class="range">5 min – 7 days</td><td>Time between background passes.</td></tr>
+        <tr><th scope="row"><code>max_auto_bytes_per_tick_gb</code></th><td class="num">20 GB</td><td class="range">0 – 1,000,000 GB</td><td>Most one automatic pass may free by removing worktrees; what its cleaners freed earlier in the pass counts too.</td></tr>
+        <tr><th scope="row"><code>quarantine_days</code></th><td class="num">7 days</td><td class="range">1 – 3,650 days</td><td>How long quarantined items stay restorable.</td></tr>
+        <tr><th scope="row"><code>worktree_min_age_days</code></th><td class="num">3 days</td><td class="range">1 – 3,650 days</td><td>In a scan, a worktree active more recently is never safe. The opt-in session-end hook replaces this check.</td></tr>
+        <tr><th scope="row"><code>alert_free_gb</code></th><td class="num">50 GB</td><td class="range">0 – 1,000,000 GB</td><td>Below this much free space on the volume of your home folder, the first line of the tray menu reads “Low disk space: N GB free”, and on Windows and macOS so does the icon’s tooltip (“Sweep: low disk space, N GB free”); the free space in the sidebar is highlighted, and <code>sweep hook</code> speaks up. No pop-up.</td></tr>
+        <tr><th scope="row"><code>force_free_gb</code></th><td class="num">25 GB</td><td class="range">0 – 1,000,000 GB</td><td>Below this much free space on the volume that holds the state folder, and only with <code>auto_clean</code> on, the oldest quarantine runs are purged early, one at a time until the threshold is met, never one under an hour old.</td></tr>
+        <tr><th scope="row"><code>temp_min_age_days</code></th><td class="num">7 days</td><td class="range">1 – 3,650 days</td><td>Windows only. Age after which Temp entries are counted.</td></tr>
+        <tr><th scope="row"><code>transcript_min_age_days</code></th><td class="num">14 days</td><td class="range">1 – 3,650 days</td><td>Age after which session history is counted.</td></tr>
+        <tr><th scope="row"><code>restart_containers</code></th><td class="num">on</td><td class="range"></td><td>Windows only. After a Docker disk compaction, starts the containers that were running before it.</td></tr>
+        <tr><th scope="row"><code>check_updates</code></th><td class="num">on</td><td class="range"></td><td>Desktop app only, but never from a Linux <code>.deb</code> or <code>.rpm</code> copy. About a minute after start, then daily, asks GitHub for the latest version.</td></tr>
+        <tr><th scope="row"><code>ai_review</code></th><td class="num">off</td><td class="range"></td><td>Adds the Ask Claude button to the Candidates screen. Nothing is sent until you also save a Claude API key and press it.</td></tr>
+      </tbody>
+    </table>
+    <div class="where" data-reveal>
+      <h3 class="never-title">Where sweep keeps its files</h3>
+      <dl class="where-list">
+        <div><dt>State folder<span>Command line and desktop app</span></dt><dd><code>%LOCALAPPDATA%\sweep</code> on Windows, <code>~/Library/Application Support/sweep</code> on macOS, <code>$XDG_STATE_HOME/sweep</code> when absolute, else <code>~/.local/state/sweep</code>, on Linux, or <code>SWEEP_STATE_DIR</code> before all three. Beside <code>config.toml</code> it holds <code>journal.jsonl</code>, one JSON line per intent and per result, <code class="nw">last-scan.json</code>, <code>quarantine/&lt;run&gt;</code>, <code>sweep.lock</code>, and <code class="nw">cleaner-stdout.log</code> and <code class="nw">cleaner-stderr.log</code>, the output of the last cleaner, or of the last Docker command a compaction ran, overwritten each time.</dd></div>
+        <div><dt>WebView data<span>Desktop app</span></dt><dd><code>%LOCALAPPDATA%\dev.sweep.app</code> on Windows, <code>~/.local/share/dev.sweep.app</code> or the same name under <code>XDG_DATA_HOME</code> on Linux, WebKit’s default store on macOS.</dd></div>
+        <div><dt>Login entry<span>Desktop app, while the switch is on</span></dt><dd>Value <code>Sweep</code> under <code>HKCU\Software\<wbr>Microsoft\Windows\<wbr>CurrentVersion\Run</code> on Windows, <code>~/Library/<wbr>LaunchAgents/<wbr>dev.sweep.app.plist</code> on macOS, <code>~/.config/<wbr>autostart/<wbr>dev.sweep.app.desktop</code>, or the same under <code>XDG_CONFIG_HOME</code>, on Linux.</dd></div>
+        <div><dt>Claude API key<span>Desktop app, once saved</span></dt><dd>Entry <code class="nw">anthropic-api-key</code> of service <code>sweep</code> in the system credential store.</dd></div>
+      </dl>
+    </div>
+    <div class="fixed grid" data-reveal style="grid-template-columns:subgrid">
+      <div class="fixed-head split-l stick">
+        <h3 id="h-fixed">Fixed in the code</h3>
+        <p>No setting changes these. They bound how long sweep waits, how far it looks, and how much it keeps or sends.</p>
+      </div>
+      <table class="data split-r" aria-labelledby="h-fixed">
+        <thead><tr><th scope="col">Value</th><th scope="col">What it bounds</th></tr></thead>
+        <tbody>
+          <tr class="grp"><th colspan="2" scope="rowgroup" class="grp">How long it waits</th></tr>
+          <tr><th scope="row">30 days</th><td>No commit or git activity in a repository before its build output is proposed.</td></tr>
+          <tr><th scope="row">24 hours</th><td>Nothing modified inside a build folder before it is moved.</td></tr>
+          <tr><th scope="row">30 days</th><td>Editor workspace storage untouched before it is counted.</td></tr>
+          <tr><th scope="row">24 hours</th><td>Shortest time between two runs of one cleaner. An automatic run also waits this long before it retries a failure, and does not journal the same skip or failure twice in that time.</td></tr>
+          <tr><th scope="row">10 minutes</th><td>Longest a cleaner may run before it is killed.</td></tr>
+          <tr><th scope="row">15 minutes</th><td>Age of the saved report that <code>sweep scan</code> and the app still reuse; <code>--fresh</code>, or Scan again in the app, walks the disk again. While a background pass is scanning, the app shows the last report, whatever its age, with its date.</td></tr>
+          <tr><th scope="row">60 seconds</th><td>Longest a scan waits for <code>docker system df</code>; past it, only the data disk is reported.</td></tr>
+          <tr><th scope="row">2 minutes</th><td>Longest the session-end hook waits for the session to release its worktree. With the wait for a background pass to free the lock, the hook gives up four minutes after the session ended at most.</td></tr>
+          <tr><th scope="row">5 minutes</th><td>Windows. Longest a compaction waits for each Docker Desktop stop, start or container command.</td></tr>
+          <tr><th scope="row">150 seconds</th><td>Windows. Longest a compaction waits for WSL to let go of the data disk; past it, nothing is compacted and the journal says why.</td></tr>
+          <tr><th scope="row">10 minutes</th><td>Youngest process <code>sweep ps</code> lists as a leftover.</td></tr>
+          <tr><th scope="row">60 seconds</th><td>Longest an Ask Claude request waits for its answer.</td></tr>
+          <tr><th scope="row">1 hour</th><td>Youngest quarantine run that low space can purge early.</td></tr>
+          <tr><th scope="row">1 minute</th><td>Desktop app. Wait after start before the first update check; after that, one automatic check a day at most, while Check now asks at once. The app looks every hour whether one is due, so turning the switch back on takes effect within the hour.</td></tr>
+        </tbody>
+        <tbody>
+          <tr class="grp"><th colspan="2" scope="rowgroup" class="grp">How far it looks</th></tr>
+          <tr><th scope="row">1,000 commits</th><td>Of the default branch searched for a squash merge.</td></tr>
+          <tr><th scope="row">64 MiB</th><td>Most bytes compared per ignored path against the main checkout.</td></tr>
+          <tr><th scope="row">14 runtimes</th><td>The only programs <code>sweep ps</code> can list: node, bun, deno, python (also as python3 or python3.N, such as python3.12), pythonw, uv, uvx, npx, pnpm, esbuild, tsserver, rust-analyzer, cargo and claude.</td></tr>
+        </tbody>
+        <tbody>
+          <tr class="grp"><th colspan="2" scope="rowgroup" class="grp">How much it keeps or sends</th></tr>
+          <tr><th scope="row">200 characters</th><td>Of the last line a cleaner prints on its standard output, kept in the journal as a note.</td></tr>
+          <tr><th scope="row">500 characters</th><td>Of a failed cleaner’s error output, kept in the journal.</td></tr>
+          <tr><th scope="row">160 characters</th><td>Of a leftover process’s command line that <code>sweep ps</code> prints.</td></tr>
+          <tr><th scope="row">60 characters</th><td>Of the script name an agent sees for a leftover process.</td></tr>
+          <tr><th scope="row">3 files</th><td>Ignored files a worktree’s reason names; the hint to remove it by hand lists up to 20.</td></tr>
+          <tr><th scope="row">50 entries</th><td>Journal results an agent gets from <code>cleanup_history</code>, and entries <code>sweep history</code> prints unless <code>--limit</code> says otherwise.</td></tr>
+          <tr><th scope="row">500 entries</th><td>Journal entries the History screen lists, newest first.</td></tr>
+          <tr><th scope="row">40 items</th><td>Most review items one Ask Claude request sends.</td></tr>
+          <tr><th scope="row">200 characters</th><td>Longest opinion kept for one item.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="install" aria-labelledby="h-install">
+  <div class="wrap grid">
+    <div class="split-l" data-reveal>
+      <h2 id="h-install">One release, three systems</h2>
+      <p class="lead">The desktop app includes the background loop. The command line is a single binary.</p>
+      <p class="status" id="status" role="status">The repository is still private. Until launch, the download links and the footer’s project links show GitHub’s “page not found”, and the clone command fails, for anyone without access. After launch, each download link opens the latest release.</p>
+      <div class="files ruled" id="files">
+        <div class="os-files" data-os="windows">
+          <h3 class="group">Windows 11</h3>
+          <ul role="list">
+            <li data-os="windows"><span><b>Desktop app installer</b></span><a href="https://github.com/jrmy-dev/sweep/releases/latest">Download<span class="vh"> the Windows desktop app installer</span></a><span class="file">Sweep_&lt;version&gt;_x64-setup.exe</span></li>
+            <li data-os="windows"><span><b>Command line</b></span><a href="https://github.com/jrmy-dev/sweep/releases/latest">Download<span class="vh"> the Windows command line</span></a><span class="file">sweep-v&lt;version&gt;-x86_64-pc-windows-msvc.zip</span></li>
+          </ul>
+        </div>
+        <div class="os-files" data-os="macos">
+          <h3 class="group">macOS 11 or later</h3>
+          <ul role="list">
+            <li data-os="macos"><span><b>Desktop app, Intel and Apple silicon</b></span><a href="https://github.com/jrmy-dev/sweep/releases/latest">Download<span class="vh"> the macOS desktop app</span></a><span class="file">Sweep_&lt;version&gt;_universal.dmg</span></li>
+            <li data-os="macos"><span><b>Command line</b></span><a href="https://github.com/jrmy-dev/sweep/releases/latest">Download<span class="vh"> the macOS command line</span></a><span class="file">sweep-v&lt;version&gt;-universal-apple-darwin.tar.gz</span></li>
+          </ul>
+        </div>
+        <div class="os-files" data-os="linux">
+          <h3 class="group">Linux x86_64</h3>
+          <ul role="list">
+            <li data-os="linux"><span><b>Desktop app, AppImage</b></span><a href="https://github.com/jrmy-dev/sweep/releases/latest">Download<span class="vh"> the Linux AppImage</span></a><span class="file">Sweep_&lt;version&gt;_amd64.AppImage</span></li>
+            <li data-os="linux"><span><b>Debian and Ubuntu package</b></span><a href="https://github.com/jrmy-dev/sweep/releases/latest">Download<span class="vh"> the Debian package</span></a><span class="file">Sweep_&lt;version&gt;_amd64.deb</span></li>
+            <li data-os="linux"><span><b>RPM package</b></span><a href="https://github.com/jrmy-dev/sweep/releases/latest">Download<span class="vh"> the RPM package</span></a><span class="file">Sweep-&lt;version&gt;-1.x86_64.rpm</span></li>
+            <li data-os="linux"><span><b>Command line</b></span><a href="https://github.com/jrmy-dev/sweep/releases/latest">Download<span class="vh"> the Linux command line</span></a><span class="file">sweep-v&lt;version&gt;-x86_64-unknown-linux-gnu.tar.gz</span></li>
+          </ul>
+        </div>
+      </div>
+      <div class="first-run">
+        <h3 class="vh">First launch and checksums</h3>
+        <p>The first time, on Windows choose “More info”, then “Run anyway”. On macOS, drag Sweep into Applications, open it once, then choose “Open Anyway” in System Settings, Privacy &amp; Security (System Preferences, Security &amp; Privacy, on macOS 11 and 12). An AppImage needs <code>chmod +x</code>.</p>
+        <p>Each command-line archive comes with a <code>.sha256</code> file for <code>sha256sum -c</code> (<code>shasum -a 256 -c</code> on macOS; on Windows, compare it with <code class="nw">Get-FileHash</code>). On macOS, run <code>xattr -d com.apple.quarantine sweep</code> once if you downloaded the command line in a browser.</p>
+      </div>
+    </div>
+    <div class="split-r install-side" data-reveal style="--i:1">
+      <div>
+        <h3>First commands</h3>
+        <div class="terminal">
+<pre data-label="First commands"><span class="p">$ </span><span class="c">sweep scan</span><span class="pad">          </span><span class="dim"># what it found, and why</span>
+<span class="p">$ </span><span class="c">sweep clean</span><span class="pad">         </span><span class="dim"># the plan; changes nothing</span>
+<span class="p">$ </span><span class="c">sweep ps</span><span class="pad">            </span><span class="dim"># leftovers, memory held; ends none</span>
+<span class="p">$ </span><span class="c">sweep clean --apply</span><span class="pad"> </span><span class="dim"># safe items only; changes the disk</span>
+<span class="p">$ </span><span class="c">sweep history</span><span class="pad">       </span><span class="dim"># what it did</span>
+<span class="p">$ </span><span class="c">sweep undo &lt;run&gt;</span><span class="pad">    </span><span class="dim"># put a quarantine run back</span></pre>
+        </div>
+        <p class="side-note"><code>scan</code>, <code>history</code> and <code>ps</code> also take <code>--json</code>. Other options: <code>scan --fresh</code>, <code>clean --approve "&lt;label&gt;"</code> (repeatable), <code>history --limit N</code> (50 by default), <code>purge --run &lt;run&gt;</code> or <code>purge --days N</code>, and <code>daemon --once</code>. With <code>purge</code>, <code>daemon</code>, <code>config</code>, <code>install</code>, <code>mcp</code>, <code>hook</code> and <code>session-end</code>, that makes twelve commands; <code>sweep --help</code> lists them.</p>
+      </div>
+      <div>
+        <h3>Updates</h3>
+        <p>About a minute after it starts, then once a day, the app asks GitHub for the latest version; the switch, and a Check now button, are in Settings. A new version shows as a banner in the window and as the first line of the tray menu, “Sweep &lt;version&gt; is available”, unless that line reads “Low disk space: N GB free”. The package is downloaded only when you press Install, and installed only while no scan, clean or other sweep run is acting on the disk, and only if its signature matches the key built into the app. Copies older than the first signed release update by hand once.</p>
+        <p>On Windows the installer closes the app and starts it again; on macOS and Linux the app asks you to restart, and the tray’s first line reads “Restart Sweep to finish updating” until you do, unless space is low.</p>
+      </div>
+      <div>
+        <h3>Or build from source</h3>
+        <p>A recent stable Rust toolchain and Git; the app also needs Node.js and pnpm, and on Linux <code>libwebkit2gtk-4.1-dev</code>, <code>libayatana-appindicator3-dev</code>, <code>librsvg2-dev</code>, <code>libdbus-1-dev</code>, <code>pkg-config</code> and <code>patchelf</code>.</p>
+        <div class="terminal">
+<pre data-label="Build commands"><span class="p">$ </span><span class="c">git clone https://github.com/jrmy-dev/sweep</span>
+<span class="p">$ </span><span class="c">cd sweep &amp;&amp; cargo build --release</span>
+<span class="p">$ </span><span class="c">pnpm --dir app install</span>
+<span class="p">$ </span><span class="c">pnpm --dir app tauri build</span></pre>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap grid">
+    <div class="foot-lead">
+      <a class="brand" href="#top" aria-label="sweep, back to top"><svg aria-hidden="true"><use href="#logo"/></svg>sweep</a>
+      <p class="foot-cta">Start with <code>sweep scan</code>: it reports, and cleans nothing.</p>
+      <a class="btn" id="dl-foot" href="#install">See the installers</a>
+    </div>
+    <nav class="foot-nav" aria-label="Footer">
+      <div>
+        <h2>On this page</h2>
+        <ul>
+          <li><a href="#finds">What it finds</a></li>
+          <li><a href="#checks">Checks</a></li>
+          <li><a href="#app">Desktop app</a></li>
+          <li><a href="#runs">What it runs</a></li>
+          <li><a href="#journal">Journal</a></li>
+          <li><a href="#network">Privacy</a></li>
+          <li><a href="#limits">Limits</a></li>
+          <li><a href="#defaults">Defaults</a></li>
+        </ul>
+      </div>
+      <div>
+        <h2>Project</h2>
+        <ul>
+          <li><a href="https://github.com/jrmy-dev/sweep">Source code</a></li>
+          <li><a href="https://github.com/jrmy-dev/sweep#readme">README</a></li>
+          <li><a href="https://github.com/jrmy-dev/sweep/blob/main/CHANGELOG.md">Changelog</a></li>
+          <li><a href="https://github.com/jrmy-dev/sweep/issues">Report a problem</a></li>
+          <li><a href="https://github.com/jrmy-dev/sweep/blob/main/SECURITY.md">Security</a></li>
+          <li><a href="privacy.html">Privacy policy</a></li>
+        </ul>
+        <p class="foot-note" id="foot-note">Private until launch: without access, the GitHub links show GitHub’s “page not found”.</p>
+      </div>
+    </nav>
+    <p class="foot-small">Free software under MIT or Apache-2.0, written in Rust and Svelte on Tauri 2. <span id="foot-ver"></span></p>
+  </div>
+</footer>
+
+<script>
+(() => {
+  const d = document.documentElement;
+  const REPO = 'jrmy-dev/sweep';
+  const motion = d.classList.contains('motion');
+
+  // Tables switch to display:block on narrow screens, which some screen readers take as
+  // "not a table": the roles are restated so the structure survives the layout.
+  document.querySelectorAll('table').forEach((t) => {
+    t.setAttribute('role', 'table');
+    t.querySelectorAll('thead, tbody').forEach((g) => g.setAttribute('role', 'rowgroup'));
+    t.querySelectorAll('tr').forEach((r) => r.setAttribute('role', 'row'));
+    t.querySelectorAll('th[scope="col"]').forEach((c) => c.setAttribute('role', 'columnheader'));
+    t.querySelectorAll('th[scope="row"], th[scope="rowgroup"]').forEach((c) => c.setAttribute('role', 'rowheader'));
+    t.querySelectorAll('td').forEach((c) => c.setAttribute('role', 'cell'));
+  });
+
+  // In a cross-origin frame, such as the published artifact, rootMargin is ignored unless the
+  // root is the document itself. An engine that rejects a document root gets the implicit one.
+  const observer = (cb, opts) => {
+    try { return new IntersectionObserver(cb, { root: document, ...opts }); } catch { return new IntersectionObserver(cb, opts); }
+  };
+
+  // Header: a rule once the page moves, and the dark variant over dark bands.
+  const header = document.querySelector('header.top');
+  if ('IntersectionObserver' in window) {
+    new IntersectionObserver(([e]) => header.classList.toggle('scrolled', !e.isIntersecting)).observe(document.querySelector('.sentinel'));
+    // The zone is the header's own strip, so its colour matches what scrolls under it at any height.
+    const zones = new Map();
+    let zio;
+    const watchZones = () => {
+      zio?.disconnect(); zones.clear();
+      zio = observer((es) => {
+        es.forEach((e) => zones.set(e.target, e.isIntersecting));
+        header.classList.toggle('on-panel', [...zones.values()].some(Boolean));
+      }, { rootMargin: `0px 0px ${header.offsetHeight - innerHeight}px 0px` });
+      document.querySelectorAll('.band, footer').forEach((z) => zio.observe(z));
+    };
+    let zr = 0; watchZones(); addEventListener('resize', () => { cancelAnimationFrame(zr); zr = requestAnimationFrame(watchZones); });
+
+    // The navigation marks the section at mid-screen; a section it does not list, or the footer, clears the mark.
+    const navLinks = [...document.querySelectorAll('nav.links a')];
+    const spy = observer((es) => es.forEach((e) => {
+      if (!e.isIntersecting) return;
+      navLinks.forEach((l) => (l.hash === `#${e.target.id}` ? l.setAttribute('aria-current', 'location') : l.removeAttribute('aria-current')));
+    }), { rootMargin: '-45% 0px -54% 0px' });
+    document.querySelectorAll('main > section[id], footer').forEach((sec) => spy.observe(sec));
+  }
+
+  if (motion) {
+    const io = observer((entries) => {
+      // Blocks a smooth scroll passes, or already above the screen when observed (a link to #install,
+      // the hero button), appear at once instead of blank until scrolled back to.
+      for (const e of entries) if (e.isIntersecting || e.boundingClientRect.bottom < 0) reveal(e.target);
+    }, { rootMargin: '0px 0px -10% 0px' });
+    const reveal = (el) => { el.classList.add('in'); io.unobserve(el); };
+    document.querySelectorAll('[data-reveal]').forEach((el) => io.observe(el));
+    // An instant jump (smooth scrolling off in the browser) never makes the blocks it passes intersect.
+    addEventListener('hashchange', () => document.querySelectorAll('[data-reveal]:not(.in)').forEach((el) => { if (el.getBoundingClientRect().bottom < 0) reveal(el); }));
+    // Focus reveals a block for good, so leaving it never fades it out again.
+    addEventListener('focusin', (e) => { const b = e.target.closest?.('[data-reveal]:not(.in)'); if (b) reveal(b); });
+  }
+  d.dataset.ready = '';
+
+  // A code block is a tab stop, a named region and faded at its edge only while it scrolls sideways.
+  const pres = [...document.querySelectorAll('pre[data-label]')];
+  const syncPres = () => pres.forEach((p) => {
+    p.classList.remove('scrolls');
+    const s = p.scrollWidth > p.clientWidth + 1;
+    p.classList.toggle('scrolls', s);
+    if (s) { p.tabIndex = 0; p.setAttribute('role', 'region'); p.setAttribute('aria-label', p.dataset.label); }
+    else { p.removeAttribute('tabindex'); p.removeAttribute('role'); p.removeAttribute('aria-label'); }
+  });
+  let pr = 0; syncPres(); addEventListener('resize', () => { cancelAnimationFrame(pr); pr = requestAnimationFrame(syncPres); }); document.fonts?.ready.then(syncPres);
+  // A face loads only once text needs it, so "ready" may settle before Geist Mono is even requested.
+  document.fonts?.addEventListener?.('loadingdone', syncPres);
+
+  // Tabs over one tabpanel: the arrows, Home and End move the selection, which follows focus.
+  // The run and the app screens share this; only the run plays on its own.
+  function tabset(root, panel, onPick, onShow) {
+    const tablist = root.querySelector('[role="tablist"]');
+    const tabs = [...tablist.querySelectorAll('[role="tab"]')];
+    function show(step, focus) {
+      root.dataset.step = step;
+      tabs.forEach((t) => {
+        const on = t.dataset.step === step;
+        t.setAttribute('aria-selected', String(on));
+        t.tabIndex = on ? 0 : -1;
+        if (!on) return;
+        panel.setAttribute('aria-labelledby', t.id);
+        // On a narrow screen the tab row scrolls: keep the selected tab in it.
+        if (t.offsetLeft < tablist.scrollLeft || t.offsetLeft + t.offsetWidth > tablist.scrollLeft + tablist.clientWidth) tablist.scrollLeft = t.offsetLeft - 4;
+        if (focus) t.focus();
+      });
+      onShow(step);
+    }
+    tabs.forEach((t, i) => {
+      t.addEventListener('click', () => { onPick(); show(t.dataset.step); });
+      t.addEventListener('keydown', (e) => {
+        const k = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+        const to = k ? tabs[(i + k + tabs.length) % tabs.length] : e.key === 'Home' ? tabs[0] : e.key === 'End' ? tabs[tabs.length - 1] : null;
+        if (!to) return;
+        e.preventDefault(); onPick(); show(to.dataset.step, true);
+      });
+    });
+    return show;
+  }
+
+  // The run. With motion on, it plays once when first seen, in under five seconds, and stops
+  // for good at the first mouse over it, click or focus. A finger scrolling past is not a stop.
+  const run = document.getElementById('run');
+  const freeAfter = document.getElementById('free-after');
+  let played = false, timers = [], frame = 0, settle = 0;
+  function countFree() {
+    cancelAnimationFrame(frame); clearTimeout(settle);
+    const a = 65.6, b = 77.5, t0 = performance.now();
+    const put = (v) => { freeAfter.textContent = `${v.toFixed(1)} GB of 476 GB`; };
+    const tick = (t) => {
+      const p = Math.min(1, (t - t0) / 900);
+      put(a + (b - a) * (1 - (1 - p) ** 3));
+      if (p < 1) frame = requestAnimationFrame(tick);
+    };
+    put(a);
+    frame = requestAnimationFrame(tick);
+    // Frames pause in a background tab: the true figure must not depend on them.
+    settle = setTimeout(() => { cancelAnimationFrame(frame); put(b); }, 1000);
+  }
+  function stop() { timers.forEach(clearTimeout); timers = []; played = true; run.classList.remove('playing'); }
+  const show = tabset(run, document.getElementById('run-panel'), stop, (step) => { if (step === 'apply' && motion) countFree(); });
+  if (motion) {
+    run.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') stop(); });
+    run.addEventListener('click', stop, { once: true });
+    run.addEventListener('focusin', stop, { once: true });
+    const rio = new IntersectionObserver(([e]) => {
+      if (!e.isIntersecting || played) return;
+      played = true; rio.disconnect();
+      run.classList.add('playing');
+      timers.push(setTimeout(() => show('plan'), 1800), setTimeout(() => { run.classList.remove('playing'); show('apply'); }, 3600));
+    }, { threshold: Math.min(.5, .6 * innerHeight / run.offsetHeight) }); // half of a run taller than the screen is never in view
+    rio.observe(run);
+  }
+
+  // The app screens: the same tabs, never played on their own.
+  tabset(document.getElementById('app-shot'), document.getElementById('app-panel'), () => {}, () => {});
+
+  // Install: the static list is complete. Folded to the visitor's system; with the API
+  // reachable it gains real file names and sizes, and only then the button downloads.
+  const ua = navigator.userAgent;
+  const os = /Windows/.test(ua) ? 'windows'
+    : /Macintosh|Mac OS X/.test(ua) && !/iPhone|iPad/.test(ua) && (navigator.maxTouchPoints || 0) < 2 ? 'macos'
+    : /Linux/.test(ua) && !/Android/.test(ua) ? 'linux' : null;
+  // The listed Linux packages are x86_64: an ARM machine gets no "for this computer" row.
+  const fits = os && !(os === 'linux' && /aarch64|arm/i.test(ua));
+  const NAMES = { windows: 'Windows', macos: 'macOS', linux: 'Linux' };
+  const list = document.getElementById('files');
+  const btn = document.getElementById('dl');
+  const label = document.getElementById('dl-label');
+  const meta = document.getElementById('dl-meta');
+  const icon = document.getElementById('dl-icon');
+  const metaText = meta.textContent;
+  const foot = document.getElementById('dl-foot');
+  const el = (tag, props = {}, kids = []) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
+
+  if (os) {
+    // The visitor's system first, so the files for the others follow it.
+    list.prepend(list.querySelector(`.os-files[data-os="${os}"]`));
+    label.textContent = `Installers for ${NAMES[os]}`;
+    foot.textContent = label.textContent;
+    if (fits) {
+      const first = list.querySelector(`li[data-os="${os}"]`);
+      first.dataset.current = '';
+      first.querySelector('b').append(el('span', { className: 'rec', textContent: 'for this computer' }));
+      // A screen reader's list of links reads only the link: it names the recommended file too.
+      first.querySelector('a .vh')?.append(', for this computer');
+    }
+    const others = [...list.querySelectorAll(`.os-files:not([data-os="${os}"])`)];
+    others.forEach((block) => { block.hidden = true; });
+    const more = el('p', { className: 'more' }, [el('button', { type: 'button', textContent: 'Files for other systems' })]);
+    more.firstChild.addEventListener('click', () => {
+      others.forEach((block) => { block.hidden = false; });
+      others[0].querySelector('a').focus();
+      more.remove();
+    });
+    list.append(more);
+  }
+  // Chromium's reduced user agent says x86_64 even on ARM; its client hints tell the truth.
+  if (os === 'linux' && fits && navigator.userAgentData?.getHighEntropyValues) {
+    navigator.userAgentData.getHighEntropyValues(['architecture']).then(({ architecture }) => {
+      const c = list.querySelector('li[data-current]');
+      if (architecture !== 'arm' || !c) return;
+      delete c.dataset.current;
+      c.querySelector('.rec')?.remove();
+      const vh = c.querySelector('a .vh'); if (vh) vh.textContent = vh.textContent.replace(', for this computer', '');
+      btn.href = '#install'; label.textContent = 'Installers for Linux'; meta.textContent = metaText; icon.setAttribute('d', 'M10 4v12m0 0 5-5m-5 5-5-5');
+      foot.href = '#install'; foot.textContent = label.textContent;
+    }).catch(() => {});
+  }
+
+  const MATCH = [
+    [/_x64-setup\.exe$/i, 'Desktop app installer'], [/x86_64-pc-windows-msvc\.zip$/i, 'windows:Command line'],
+    [/\.dmg$/i, 'Desktop app, Intel and Apple silicon'], [/apple-darwin\.tar\.gz$/i, 'macos:Command line'],
+    [/amd64\.AppImage$/i, 'Desktop app, AppImage'], [/amd64\.deb$/i, 'Debian and Ubuntu package'],
+    [/x86_64\.rpm$/i, 'RPM package'], [/x86_64-unknown-linux-gnu\.tar\.gz$/i, 'linux:Command line'],
+  ];
+  // Binary units, like the rest of the page.
+  const size = (b) => b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(1)} GB` : `${Math.max(1, Math.round(b / 1024 ** 2))} MB`;
+  const ctl = 'AbortController' in window ? new AbortController() : null;
+  if (ctl) setTimeout(() => ctl.abort(), 6000);
+  fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { Accept: 'application/vnd.github+json' }, signal: ctl ? ctl.signal : undefined })
+    .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
+    .then((rel) => {
+      const version = String(rel.tag_name || '').replace(/^v/, '');
+      let hits = 0;
+      for (const li of list.querySelectorAll('li[data-os]')) {
+        const kind = li.querySelector('b').firstChild.textContent;
+        const m = MATCH.find(([, k]) => k === kind || k === `${li.dataset.os}:${kind}`);
+        const asset = m && (rel.assets || []).find((a) => m[0].test(a.name));
+        if (!asset) continue;
+        hits++;
+        const a = li.querySelector('a');
+        a.href = asset.browser_download_url;
+        a.append(` · ${size(asset.size)}`);
+        li.querySelector('.file').textContent = asset.name;
+        if ('current' in li.dataset) {
+          btn.href = asset.browser_download_url;
+          // A real file now: the arrow gets its tray.
+          icon.setAttribute('d', 'M10 3v10m0 0 4-4m-4 4-4-4M4 16h12');
+          label.textContent = `Download for ${NAMES[os]}`;
+          foot.href = asset.browser_download_url;
+          foot.textContent = `Download for ${NAMES[os]}`;
+          // Only the first letter: Intel, Apple and AppImage keep their capitals.
+          meta.textContent = `v${version} · ${kind.charAt(0).toLowerCase()}${kind.slice(1)} · ${size(asset.size)}`;
+        }
+      }
+      // A readable release means a public repository, whether or not its files matched.
+      document.getElementById('foot-note')?.remove();
+      document.getElementById('status').textContent = hits ? `Version ${version}, files as published on GitHub` : `Version ${version} is published; its files are on the release page.`;
+      document.getElementById('foot-ver').textContent = `Latest release: v${version}.`;
+    })
+    .catch(() => {});
+})();
+</script>
 </body>
 </html>

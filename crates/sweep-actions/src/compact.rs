@@ -44,13 +44,13 @@ struct Machine {
 
 impl Machine {
     fn desktop(&self, verb: &str) -> Result<(), String> {
-        tool::run(&self.docker, &["desktop".to_owned(), verb.to_owned()], &self.cwd, DOCKER_TIMEOUT).map(drop).map_err(|failure| failure.error)
+        tool::run(&self.docker, &["desktop".to_owned(), verb.to_owned()], &self.cwd, DOCKER_TIMEOUT, None).map(drop).map_err(|failure| failure.error)
     }
 
     /// Asks Docker Desktop's own engine, never the one the user's shell points to.
     fn engine(&self, args: &[&str]) -> Result<String, String> {
         let args: Vec<String> = docker::ENGINE.iter().chain(args).map(|arg| (*arg).to_owned()).collect();
-        tool::output(&self.docker, &args, &self.cwd, DOCKER_TIMEOUT).map_err(|failure| failure.error)
+        tool::output(&self.docker, &args, &self.cwd, DOCKER_TIMEOUT, None).map_err(|failure| failure.error)
     }
 }
 
@@ -127,6 +127,11 @@ fn command_line(file: &Path, consumer: &Path) -> Option<String> {
 
 /// Only ever called for an approved candidate of a run that a person started.
 pub(crate) fn run(run: &mut Run, config: &ScanConfig, candidate: &Candidate) -> io::Result<()> {
+    // Scans elsewhere never report the disk, but a report on disk can be edited. Off Windows a
+    // file always looks released (there is no share mode), and there is no diskpart to elevate.
+    if !cfg!(windows) {
+        return run.skip(candidate, "compacting a data disk is only supported on Windows".into(), None::<Text>);
+    }
     let Some(docker) = run.resolve("docker") else {
         return run.skip(candidate, "docker was not found on PATH".into(), Text::new("journal.not_on_path").with("tool", "docker"));
     };
@@ -331,6 +336,9 @@ mod tests {
         }
     }
 
+    // The flows below need a disk path that `command_line` takes, and it takes no `/`: the
+    // fixture's path only passes on Windows, the one OS where a compaction can run.
+    #[cfg(windows)]
     #[test]
     fn stops_docker_compacts_and_starts_it_again_with_the_measured_gain() {
         let fx = Fixture::new("flow");
@@ -345,6 +353,7 @@ mod tests {
         assert!(journaled[0].note.as_deref().is_some_and(|note| note.contains("start it again")));
     }
 
+    #[cfg(windows)]
     #[test]
     fn docker_comes_back_after_every_failure() {
         let declined = Err("the administrator prompt was declined".to_owned());
@@ -364,6 +373,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_docker_that_was_stopped_stays_stopped_and_one_that_will_not_start_is_reported() {
         let fx = Fixture::new("stopped");
@@ -385,6 +395,7 @@ mod tests {
         assert!(done.note.as_deref().is_some_and(|note| note.contains("start it by hand")), "{:?}", done.note);
     }
 
+    #[cfg(windows)]
     #[test]
     fn containers_are_started_again_only_when_asked_and_only_in_a_docker_that_is_back() {
         let steps = |name: &str, host: Fake, restart: bool| {
@@ -420,6 +431,8 @@ mod tests {
             assert!(matches!(&entry.outcome, Outcome::Skipped { reason: r, .. } if r.contains(reason)), "{entry:?}");
             assert!(host.steps.borrow().is_empty());
         };
+        // Checked after the path, which elsewhere fails first.
+        #[cfg(windows)]
         skipped(&fx, &Fake { running: None, ..Fake::working() }, "process table");
 
         // A candidate naming any other folder, as a tampered report could.
@@ -444,6 +457,19 @@ mod tests {
             assert_eq!(command_line(Path::new(hostile), Path::new("diskpart.exe")), None, "{hostile}");
             assert_eq!(command_line(Path::new(r"C:\d.vhdx"), Path::new(hostile)), None, "{hostile}");
         }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_disk_is_never_compacted_off_windows_even_when_approved_by_hand() {
+        let fx = Fixture::new("off-windows");
+        let approve = [fx.candidate.label.clone()];
+        let (_, entries) = crate::apply(&fx.state, &fx.config, &[&fx.candidate], Trigger::Manual, &approve).unwrap();
+        let skipped = Outcome::Skipped { reason: "compacting a data disk is only supported on Windows".into(), reason_text: None };
+        assert_eq!(entries[0].outcome, skipped);
+        // A skip leaves no intent behind, and the disk as it was.
+        assert_eq!(fx.journal(), [skipped]);
+        assert_eq!(fs::metadata(docker::data_disk(&fx.config).1).unwrap().len(), 1000);
     }
 
     #[cfg(windows)]

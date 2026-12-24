@@ -62,19 +62,89 @@ fn env_dir(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from)
 }
 
+/// Where the tools whose folder depends on the OS keep their data. The `Option` fields are rules
+/// that only exist on Windows.
+struct Locations {
+    uv: PathBuf,
+    npm: PathBuf,
+    pnpm: PathBuf,
+    pip: PathBuf,
+    jetbrains: PathBuf,
+    playwright: PathBuf,
+    go: PathBuf,
+    android_images: PathBuf,
+    huggingface: PathBuf,
+    /// Elsewhere, crash dumps are small reports the OS manages itself, or belong to root.
+    crash_dumps: Option<PathBuf>,
+    /// Elsewhere, nothing like Windows file locking stops a move of a file a running program
+    /// holds open (sockets, locks), and `/tmp` is shared between users and often another disk.
+    temp: Option<PathBuf>,
+    /// The folder holding the WSL distributions' packages.
+    wsl_packages: Option<PathBuf>,
+}
+
+/// `os` is a value of `std::env::consts::OS`; anything other than Windows and macOS follows the
+/// XDG layout of Linux.
+fn locations(os: &str, c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Locations {
+    let (home, local) = (&c.home, &c.local_app_data);
+    // The XDG specification says a relative value is to be ignored.
+    let absolute = |name: &str| env(name).filter(|p| p.is_absolute());
+    let xdg_cache = absolute("XDG_CACHE_HOME").unwrap_or_else(|| home.join(".cache"));
+    let xdg_data = absolute("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share"));
+    let windows = os == "windows";
+    let platform_cache = match os {
+        "windows" => local.clone(),
+        "macos" => home.join("Library/Caches"),
+        _ => xdg_cache.clone(),
+    };
+    let npm_env = env("NPM_CONFIG_CACHE").or_else(|| env("npm_config_cache"));
+    let android_sdk = env("ANDROID_HOME").or_else(|| env("ANDROID_SDK_ROOT")).unwrap_or_else(|| match os {
+        "windows" => local.join("Android/Sdk"),
+        "macos" => home.join("Library/Android/sdk"),
+        _ => home.join("Android/Sdk"),
+    });
+    Locations {
+        // uv follows XDG on macOS too.
+        uv: env("UV_CACHE_DIR").unwrap_or_else(|| if windows { local.join("uv/cache") } else { xdg_cache.join("uv") }),
+        npm: npm_env.unwrap_or_else(|| if windows { local.join("npm-cache") } else { home.join(".npm") }),
+        pnpm: match os {
+            "windows" => local.join("pnpm/store"),
+            "macos" => home.join("Library/pnpm/store"),
+            _ => xdg_data.join("pnpm/store"),
+        },
+        pip: env("PIP_CACHE_DIR").unwrap_or_else(|| match os {
+            "windows" => local.join("pip/cache"),
+            _ => platform_cache.join("pip"),
+        }),
+        jetbrains: platform_cache.join("JetBrains"),
+        playwright: platform_cache.join("ms-playwright"),
+        // Go refuses a relative `GOCACHE`, and `off` disables the cache: neither names a folder.
+        go: absolute("GOCACHE").unwrap_or_else(|| platform_cache.join("go-build")),
+        android_images: android_sdk.join("system-images"),
+        // The order `huggingface_hub` reads them in; it takes the XDG cache on every OS.
+        huggingface: env("HF_HUB_CACHE")
+            .or_else(|| env("HUGGINGFACE_HUB_CACHE"))
+            .or_else(|| env("HF_HOME").map(|hf_home| hf_home.join("hub")))
+            .unwrap_or_else(|| xdg_cache.join("huggingface/hub")),
+        crash_dumps: windows.then(|| local.join("CrashDumps")),
+        temp: windows.then(|| local.join("Temp")),
+        wsl_packages: windows.then(|| local.join("Packages")),
+    }
+}
+
 /// `env` resolves a directory override; injected so tests never mutate the process environment.
-fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
-    let (home, local, roaming) = (&c.home, &c.local_app_data, &c.roaming_app_data);
+fn rules(os: &str, c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
+    let (home, roaming) = (&c.home, &c.roaming_app_data);
+    let at = locations(os, c, env);
     let cargo_home = env("CARGO_HOME").unwrap_or_else(|| home.join(".cargo"));
     let gradle_home = env("GRADLE_USER_HOME").unwrap_or_else(|| home.join(".gradle"));
-    let npm_cache = env("NPM_CONFIG_CACHE").or_else(|| env("npm_config_cache")).unwrap_or_else(|| local.join("npm-cache"));
 
     let mut rules = vec![
         rule(
             Kind::ToolCache,
             "uv cache",
             "uv",
-            env("UV_CACHE_DIR").unwrap_or_else(|| local.join("uv/cache")),
+            at.uv,
             false,
             Verdict::Safe,
             "Prune drops unused entries; files hard-linked into environments free nothing",
@@ -84,7 +154,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
             Kind::ToolCache,
             "npm cache",
             "npm",
-            npm_cache,
+            at.npm,
             // The clean empties `_cacache` only; `_npx` and `_logs` are measured but stay.
             false,
             Verdict::Review,
@@ -95,7 +165,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
             Kind::ToolCache,
             "pnpm store",
             "pnpm",
-            local.join("pnpm/store"),
+            at.pnpm,
             false,
             Verdict::Safe,
             "Prune drops unlinked packages; files hard-linked into projects free nothing",
@@ -105,7 +175,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
             Kind::ToolCache,
             "pip cache",
             "pip",
-            env("PIP_CACHE_DIR").unwrap_or_else(|| local.join("pip/cache")),
+            at.pip,
             true,
             Verdict::Review,
             "Refilled on next install, but a full wipe can break an install an agent is running",
@@ -134,7 +204,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
             Kind::ToolCache,
             "JetBrains caches",
             "jetbrains",
-            local.join("JetBrains"),
+            at.jetbrains,
             false,
             Verdict::Review,
             "Includes caches of IDE versions that may be uninstalled",
@@ -144,7 +214,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
             Kind::ToolCache,
             "Playwright browsers",
             "playwright",
-            local.join("ms-playwright"),
+            at.playwright,
             "Browser builds, re-downloaded by `npx playwright install`",
             "Run `npx playwright uninstall --all`",
         ),
@@ -160,7 +230,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
             Kind::ToolCache,
             "Hugging Face models",
             "huggingface",
-            home.join(".cache/huggingface/hub"),
+            at.huggingface,
             "Downloaded models and datasets; large ones take long to fetch again",
             "Run `huggingface-cli delete-cache` and select the revisions to drop",
         ),
@@ -192,17 +262,9 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
             Kind::ToolCache,
             "Go build cache",
             "go",
-            local.join("go-build"),
+            at.go,
             "Regenerable, the next Go builds start cold",
             "Run `go clean -cache`",
-        ),
-        review(
-            Kind::Temp,
-            "Crash dumps",
-            "crash_dumps",
-            local.join("CrashDumps"),
-            "Memory dumps of crashed programs, only useful for debugging those crashes",
-            "Delete the `.dmp` files once no crash is being investigated",
         ),
         review(
             Kind::ToolCache,
@@ -216,7 +278,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
             Kind::ToolCache,
             "Android system images",
             "android_images",
-            local.join("Android/Sdk/system-images"),
+            at.android_images,
             "Emulator OS images, downloadable again from the SDK Manager",
             "Remove unused images in Android Studio SDK Manager, or `sdkmanager --uninstall \"system-images;...\"`",
         ),
@@ -255,18 +317,30 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
             reason: "Rollout files untouched past the retention; deleting loses resume",
             action: manual("Delete the oldest year/month folders"),
         },
-        Rule {
+    ];
+    if let Some(path) = at.crash_dumps {
+        rules.push(review(
+            Kind::Temp,
+            "Crash dumps",
+            "crash_dumps",
+            path,
+            "Memory dumps of crashed programs, only useful for debugging those crashes",
+            "Delete the `.dmp` files once no crash is being investigated",
+        ));
+    }
+    if let Some(path) = at.temp {
+        rules.push(Rule {
             kind: Kind::Temp,
             label: "Temp files".into(),
             key: "temp",
-            path: local.join("Temp"),
+            path,
             measure: Measure::StaleChildren(c.temp_min_age),
             exact: false,
             verdict: Verdict::Review,
             reason: "Extracted files keep their archive dates, and installers and agent scratch folders live here",
             action: Action::QuarantineStaleChildren { min_age_secs: c.temp_min_age.as_secs() },
-        },
-    ];
+        });
+    }
 
     rules.extend(["debug", "shell-snapshots", "paste-cache", "image-cache"].map(|name| {
         review(
@@ -289,7 +363,7 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
         reason: "Per-workspace extension state untouched for 30 days; may hold unsaved chat or editor history",
         action: manual("Close the editor, then delete the workspace folders not modified in the last 30 days"),
     }));
-    rules.extend(wsl_disks(local).map(|(distro, path)| Rule {
+    rules.extend(at.wsl_packages.iter().flat_map(|packages| wsl_disks(packages)).map(|(distro, path)| Rule {
         kind: Kind::VirtualDisk,
         label: format!("WSL disk ({distro})"),
         key: "wsl",
@@ -304,8 +378,8 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
 }
 
 /// Store-installed distributions keep their disk in the package's own data folder.
-fn wsl_disks(local: &Path) -> impl Iterator<Item = (String, PathBuf)> {
-    fs::read_dir(local.join("Packages")).into_iter().flatten().flatten().filter_map(|package| {
+fn wsl_disks(packages: &Path) -> impl Iterator<Item = (String, PathBuf)> {
+    fs::read_dir(packages).into_iter().flatten().flatten().filter_map(|package| {
         let disk = package.path().join("LocalState/ext4.vhdx");
         disk.is_file().then(|| (package.file_name().to_string_lossy().into_owned(), disk))
     })
@@ -339,7 +413,11 @@ fn stale_transcripts_size(projects: &Path, min_age: Duration) -> u64 {
 }
 
 pub fn scan(config: &ScanConfig) -> Vec<Candidate> {
-    rules(config, &env_dir)
+    scan_for(config.os, config, &env_dir)
+}
+
+fn scan_for(os: &str, config: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Candidate> {
+    rules(os, config, env)
         .into_par_iter()
         .filter(|r| r.path.exists())
         .map(|r| {
@@ -388,6 +466,7 @@ mod tests {
 
         fn config(&self) -> ScanConfig {
             ScanConfig {
+                os: "windows",
                 home: self.0.join("home"),
                 local_app_data: self.0.join("local"),
                 roaming_app_data: self.0.join("roaming"),
@@ -406,6 +485,8 @@ mod tests {
         }
     }
 
+    const OSES: [&str; 3] = ["windows", "macos", "linux"];
+
     fn no_env(_: &str) -> Option<PathBuf> {
         None
     }
@@ -422,19 +503,22 @@ mod tests {
         assert_eq!(stale_transcripts_size(&projects, Duration::ZERO), 120);
         assert_eq!(stale_transcripts_size(&projects, Duration::from_secs(3600)), 0);
 
-        let found = scan(&fx.config());
-        let history = found.iter().find(|c| c.label == "Claude Code session history").unwrap();
-        assert_eq!(history.bytes, 120);
-        assert!(history.reason.contains("memory"));
-        // A quarantine action here would move whole project folders, memory included.
-        assert!(matches!(history.action, Action::Manual { .. }));
-        assert!(fx.0.join("home/.claude/projects/proj/memory/MEMORY.md").exists());
+        for os in OSES {
+            let found = scan_for(os, &fx.config(), &no_env);
+            let history = found.iter().find(|c| c.label == "Claude Code session history").unwrap();
+            assert_eq!(history.bytes, 120, "{os}");
+            assert!(history.reason.contains("memory"));
+            // A quarantine action here would move whole project folders, memory included.
+            assert!(matches!(history.action, Action::Manual { .. }));
+            assert!(fx.0.join("home/.claude/projects/proj/memory/MEMORY.md").exists());
+        }
     }
 
     #[test]
     fn full_wipes_and_temp_are_never_safe() {
         let fx = Scratch::new("verdicts");
-        let verdict = |label: &str| rules(&fx.config(), &no_env).into_iter().find(|r| r.label == label).unwrap().verdict;
+        let verdict =
+            |label: &str| rules("windows", &fx.config(), &no_env).into_iter().find(|r| r.label == label).unwrap().verdict;
         for label in ["npm cache", "pip cache", "Temp files"] {
             assert_eq!(verdict(label), Verdict::Review, "{label}");
         }
@@ -446,7 +530,7 @@ mod tests {
     #[test]
     fn folders_the_action_only_partly_empties_are_not_exact() {
         let fx = Scratch::new("exact");
-        let rules = rules(&fx.config(), &no_env);
+        let rules = rules("windows", &fx.config(), &no_env);
         for label in ["npm cache", "Cargo registry"] {
             assert!(!rules.iter().find(|r| r.label == label).unwrap().exact, "{label}");
         }
@@ -455,18 +539,136 @@ mod tests {
     #[test]
     fn env_overrides_move_cache_locations() {
         let fx = Scratch::new("env");
+        // Under the scratch folder, so that the paths are absolute on the OS running the test.
+        let base = fx.0.join("env");
         let env = |name: &str| {
-            ["UV_CACHE_DIR", "npm_config_cache", "CARGO_HOME", "GRADLE_USER_HOME", "PIP_CACHE_DIR"]
+            ["UV_CACHE_DIR", "npm_config_cache", "CARGO_HOME", "GRADLE_USER_HOME", "PIP_CACHE_DIR", "GOCACHE", "ANDROID_SDK_ROOT"]
                 .contains(&name)
-                .then(|| PathBuf::from("X:/").join(name))
+                .then(|| base.join(name))
         };
-        let rules = rules(&fx.config(), &env);
+        for os in OSES {
+            let rules = rules(os, &fx.config(), &env);
+            let path = |label: &str| rules.iter().find(|r| r.label == label).unwrap().path.clone();
+            assert_eq!(path("uv cache"), base.join("UV_CACHE_DIR"), "{os}");
+            assert_eq!(path("npm cache"), base.join("npm_config_cache"), "{os}");
+            assert_eq!(path("pip cache"), base.join("PIP_CACHE_DIR"), "{os}");
+            assert_eq!(path("Cargo registry"), base.join("CARGO_HOME/registry"), "{os}");
+            assert_eq!(path("Gradle caches"), base.join("GRADLE_USER_HOME/caches"), "{os}");
+            assert_eq!(path("Go build cache"), base.join("GOCACHE"), "{os}");
+            assert_eq!(path("Android system images"), base.join("ANDROID_SDK_ROOT/system-images"), "{os}");
+        }
+        // `ANDROID_HOME` wins over the older name; `GOCACHE` must be absolute, as Go requires.
+        let env = |name: &str| match name {
+            "ANDROID_HOME" | "ANDROID_SDK_ROOT" => Some(base.join(name)),
+            "GOCACHE" => Some(PathBuf::from("off")),
+            _ => None,
+        };
+        let rules = rules("linux", &fx.config(), &env);
         let path = |label: &str| rules.iter().find(|r| r.label == label).unwrap().path.clone();
-        assert_eq!(path("uv cache"), PathBuf::from("X:/UV_CACHE_DIR"));
-        assert_eq!(path("npm cache"), PathBuf::from("X:/npm_config_cache"));
-        assert_eq!(path("pip cache"), PathBuf::from("X:/PIP_CACHE_DIR"));
-        assert_eq!(path("Cargo registry"), PathBuf::from("X:/CARGO_HOME/registry"));
-        assert_eq!(path("Gradle caches"), PathBuf::from("X:/GRADLE_USER_HOME/caches"));
+        assert_eq!(path("Android system images"), base.join("ANDROID_HOME/system-images"));
+        assert_eq!(path("Go build cache"), fx.0.join("home/.cache/go-build"));
+    }
+
+    #[test]
+    fn hugging_face_cache_is_found_where_huggingface_hub_looks() {
+        let fx = Scratch::new("huggingface");
+        let base = fx.0.join("env");
+        let names = ["HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME", "XDG_CACHE_HOME"];
+        let expected = [base.join("HF_HUB_CACHE"), base.join("HUGGINGFACE_HUB_CACHE"), base.join("HF_HOME/hub"), base.join("XDG_CACHE_HOME/huggingface/hub")];
+        for os in OSES {
+            // Each variable wins over the ones after it.
+            for (skip, expected) in expected.iter().enumerate() {
+                let env = |name: &str| names[skip..].contains(&name).then(|| base.join(name));
+                assert_eq!(&locations(os, &fx.config(), &env).huggingface, expected, "{os}, {name}", name = names[skip]);
+            }
+            assert_eq!(locations(os, &fx.config(), &no_env).huggingface, fx.0.join("home/.cache/huggingface/hub"), "{os}");
+        }
+    }
+
+    #[test]
+    fn macos_locations_follow_library_and_xdg() {
+        let fx = Scratch::new("macos");
+        let (home, xdg) = (fx.0.join("home"), fx.0.join("xdg-cache"));
+        let env = |name: &str| (name == "XDG_CACHE_HOME").then(|| xdg.clone());
+        let at = locations("macos", &fx.config(), &env);
+        assert_eq!(at.uv, xdg.join("uv"));
+        assert_eq!(at.npm, home.join(".npm"));
+        assert_eq!(at.pnpm, home.join("Library/pnpm/store"));
+        assert_eq!(at.pip, home.join("Library/Caches/pip"));
+        assert_eq!(at.jetbrains, home.join("Library/Caches/JetBrains"));
+        assert_eq!(at.playwright, home.join("Library/Caches/ms-playwright"));
+        assert_eq!(at.go, home.join("Library/Caches/go-build"));
+        assert_eq!(at.android_images, home.join("Library/Android/sdk/system-images"));
+        // A relative value is ignored, as the XDG specification says.
+        let relative = |name: &str| (name == "XDG_CACHE_HOME").then(|| PathBuf::from("relative/cache"));
+        assert_eq!(locations("macos", &fx.config(), &relative).uv, home.join(".cache/uv"));
+    }
+
+    #[test]
+    fn linux_locations_follow_xdg() {
+        let fx = Scratch::new("linux");
+        let (home, cache, data) = (fx.0.join("home"), fx.0.join("xdg-cache"), fx.0.join("xdg-data"));
+        let env = |name: &str| match name {
+            "XDG_CACHE_HOME" => Some(cache.clone()),
+            "XDG_DATA_HOME" => Some(data.clone()),
+            _ => None,
+        };
+        let at = locations("linux", &fx.config(), &env);
+        assert_eq!(at.uv, cache.join("uv"));
+        assert_eq!(at.npm, home.join(".npm"));
+        assert_eq!(at.pnpm, data.join("pnpm/store"));
+        assert_eq!(at.pip, cache.join("pip"));
+        assert_eq!(at.jetbrains, cache.join("JetBrains"));
+        assert_eq!(at.playwright, cache.join("ms-playwright"));
+        assert_eq!(at.go, cache.join("go-build"));
+        assert_eq!(at.android_images, home.join("Android/Sdk/system-images"));
+        let relative = |name: &str| ["XDG_CACHE_HOME", "XDG_DATA_HOME"].contains(&name).then(|| PathBuf::from("relative"));
+        let at = locations("linux", &fx.config(), &relative);
+        assert_eq!((at.uv, at.pnpm), (home.join(".cache/uv"), home.join(".local/share/pnpm/store")));
+    }
+
+    #[test]
+    fn windows_paths_are_unchanged() {
+        let fx = Scratch::new("windows");
+        let local = fx.0.join("local");
+        let at = locations("windows", &fx.config(), &no_env);
+        assert_eq!(at.uv, local.join("uv/cache"));
+        assert_eq!(at.npm, local.join("npm-cache"));
+        assert_eq!(at.pnpm, local.join("pnpm/store"));
+        assert_eq!(at.pip, local.join("pip/cache"));
+        assert_eq!(at.jetbrains, local.join("JetBrains"));
+        assert_eq!(at.playwright, local.join("ms-playwright"));
+        assert_eq!(at.go, local.join("go-build"));
+        assert_eq!(at.android_images, local.join("Android/Sdk/system-images"));
+        assert_eq!(at.temp, Some(local.join("Temp")));
+    }
+
+    #[test]
+    fn windows_only_rules_are_absent_elsewhere() {
+        let fx = Scratch::new("windows-only");
+        fx.write("local/Packages/Distro_abc/LocalState/ext4.vhdx", 77);
+        fx.write("local/CrashDumps/app.dmp", 10);
+        fx.write("local/Temp/old/file.txt", 10);
+        let windows_only = |label: &str| ["Crash dumps", "Temp files"].contains(&label) || label.starts_with("WSL disk");
+        let found = scan_for("windows", &fx.config(), &no_env);
+        assert_eq!(found.iter().filter(|c| windows_only(&c.label)).count(), 3);
+        for os in ["macos", "linux"] {
+            let labels: Vec<String> = rules(os, &fx.config(), &no_env).into_iter().map(|r| r.label).collect();
+            assert!(!labels.iter().any(|label| windows_only(label)), "{os}: {labels:?}");
+            assert!(!scan_for(os, &fx.config(), &no_env).iter().any(|c| windows_only(&c.label)), "{os}");
+        }
+    }
+
+    #[test]
+    fn labels_are_the_same_on_every_os() {
+        let fx = Scratch::new("labels");
+        let labels = |os: &str| rules(os, &fx.config(), &no_env).into_iter().map(|r| r.label).collect::<Vec<_>>();
+        let windows = labels("windows");
+        for os in ["macos", "linux"] {
+            // Approvals and `auto_clean_rules` match labels exactly: a new spelling elsewhere would
+            // be a rule nobody opted into.
+            assert!(labels(os).iter().all(|label| windows.contains(label)), "{os}");
+        }
     }
 
     #[test]
@@ -474,7 +676,7 @@ mod tests {
         let fx = Scratch::new("wsl");
         fx.write("local/Packages/Distro_abc/LocalState/ext4.vhdx", 77);
         fx.write("roaming/Code/User/workspaceStorage/old/state.vscdb", 5);
-        let found = scan(&fx.config());
+        let found = scan_for("windows", &fx.config(), &no_env);
         let disk = found.iter().find(|c| c.label == "WSL disk (Distro_abc)").unwrap();
         assert_eq!((disk.kind, disk.bytes), (Kind::VirtualDisk, 77));
         // Freshly written storage is younger than the fixed 30-day threshold.

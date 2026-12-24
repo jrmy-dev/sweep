@@ -4,7 +4,7 @@ Thanks for considering a contribution. sweep acts on other people's disks, so th
 
 ## Build and test
 
-Requirements: a recent stable Rust toolchain and Git on your `PATH`. sweep targets Windows 11.
+Requirements: a recent stable Rust toolchain and Git on your `PATH`. sweep targets Windows 11, macOS and Linux, and CI runs the tests on all three.
 
 ```powershell
 cargo build
@@ -13,6 +13,14 @@ cargo clippy --all-targets -- -D warnings
 ```
 
 The desktop shell in `app/src-tauri` is a separate Cargo workspace; CI runs `cargo check` and `cargo clippy -- -D warnings` there as well.
+
+Code that depends on the operating system takes it as a parameter (`"windows"`, `"macos"`, anything else behaves as Linux), so the macOS and Linux branches of path tables and similar logic run in the tests on any machine. To catch unused imports and dead code that only show on another system, clippy can check the root crates for a Linux target from Windows, once the target's standard library is installed with `rustup target add x86_64-unknown-linux-gnu`:
+
+```powershell
+cargo clippy --all-targets --target x86_64-unknown-linux-gnu -- -D warnings
+```
+
+The tests themselves only run on their own system, so Unix-only tests run in CI.
 
 Try a change against your own machine with read-only commands first:
 
@@ -27,7 +35,11 @@ To keep experiments away from your real journal and quarantine, point sweep at a
 $env:SWEEP_STATE_DIR = "$env:TEMP\sweep-dev-state"
 ```
 
-The desktop app is in `app/` and needs Node.js and pnpm: `pnpm install`, then `pnpm tauri dev`. While the app runs, its background loop holds the same lock as a manual `clean --apply` during each pass, and it uses the state directory from the environment it was started in.
+```sh
+export SWEEP_STATE_DIR="${TMPDIR:-/tmp}/sweep-dev-state"
+```
+
+The desktop app is in `app/` and needs Node.js and pnpm: `pnpm install`, then `pnpm tauri dev`. On Linux it also needs the WebKitGTK and tray development packages, for example `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev pkg-config` on Debian and Ubuntu. While the app runs, its background loop holds the same lock as a manual `clean --apply` during each pass, and it uses the state directory from the environment it was started in.
 
 ## Layout
 
@@ -36,8 +48,9 @@ The desktop app is in `app/` and needs Node.js and pnpm: `pnpm install`, then `p
 | `crates/sweep-core` | Read-only detection: rules, verdicts, sessions, processes. Nothing here changes the disk. |
 | `crates/sweep-actions` | Everything that changes the disk: clean, quarantine, journal, daemon, settings. |
 | `crates/sweep-cli` | The `sweep` binary, including the read-only MCP server and the session hook. |
-| `app/` | Desktop app (Tauri and Svelte): tray, background loop, settings. Interface strings are in `app/src/lib/locales`, one file per language, with English as the fallback. |
-| `site/` | Static landing page. No build step, no external assets. |
+| `app/` | Desktop app (Tauri and Svelte): tray, background loop, settings, updates. Interface strings are in `app/src/lib/locales`, one file per language, with English as the fallback. |
+| `app/src-tauri/tauri.conf.json` | Tauri settings shared by every system. `tauri.windows.conf.json`, `tauri.macos.conf.json` and `tauri.linux.conf.json` add each system's bundle targets and options on top of it. |
+| `site/` | Static landing page and privacy page. No build step; fonts, images and styles are served from the folder itself (Geist under the OFL, in `site/fonts`). The one external request is the landing page's call to `api.github.com` for the latest release, disclosed in `PRIVACY.md` and `privacy.html`. |
 
 ## Writing or changing a rule
 

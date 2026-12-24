@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Privacy: sweep</title>
-  <meta name="description" content="sweep is a local tool. It has no telemetry, needs no account and makes no network call unless you ask for the optional second opinion from Claude. This page says what it reads, what it stores, what a connected agent can see and how to delete it.">
+  <meta name="description" content="sweep is a local tool. It has no telemetry and needs no account. The desktop app checks GitHub for updates, which you can turn off, and asks Claude only when you press its button. This page says what it reads, what it stores, what it sends, what a connected agent can see and how to delete it.">
   <meta name="color-scheme" content="light dark">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Privacy: sweep">
-  <meta property="og:description" content="sweep is a local tool. It has no telemetry, needs no account and makes no network call unless you ask for the optional second opinion from Claude.">
+  <meta property="og:description" content="sweep is a local tool. It has no telemetry and needs no account. The desktop app checks GitHub for updates, which you can turn off, and that check sends nothing about your disk.">
   <meta property="og:image" content="og-image.png">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="stylesheet" href="styles.css">
@@ -29,11 +29,12 @@
       </a>
       <nav aria-label="Sections of the home page">
         <ul>
-          <li><a href="index.html#verdicts">Verdicts</a></li>
-          <li><a href="index.html#never">Never touched</a></li>
+          <li><a href="index.html#finds">What it finds</a></li>
+          <li><a href="index.html#checks">Checks</a></li>
           <li><a href="index.html#journal">Journal</a></li>
+          <li><a href="index.html#network">Network</a></li>
+          <li><a href="index.html#limits">Limits</a></li>
           <li><a href="index.html#install">Install</a></li>
-          <li><a href="index.html#faq">FAQ</a></li>
         </ul>
       </nav>
     </div>
@@ -42,13 +43,13 @@
   <main id="main">
     <section class="hero" aria-labelledby="privacy-title">
       <div class="wrap">
-        <p class="status">Privacy. Last updated 23 December 2026.</p>
-        <h1 id="privacy-title">sweep sends nothing unless you ask.</h1>
-        <p class="lead">sweep is a local tool. It has no telemetry, needs no account and sends nothing on its own. This page says what it reads, what it stores and where, what an AI agent can see if you connect one, and what the optional second opinion from Claude sends.</p>
+        <p class="status">Privacy. Last updated 25 December 2026.</p>
+        <h1 id="privacy-title">On its own, sweep sends nothing about your disk.</h1>
+        <p class="lead">sweep is a local tool. It has no telemetry and needs no account, and the CLI sends nothing anywhere. The desktop app asks GitHub for the latest version shortly after it starts, then once a day: it is the only request the app makes on its own, it sends nothing about your disk or your files, and a switch in Settings turns it off. An update is downloaded only when you press Install. This page says what sweep reads, what it stores and where, what an AI agent can see if you connect one, what the update check sends, and what the optional second opinion from Claude sends.</p>
         <ul class="hero-facts">
           <li>No telemetry</li>
           <li>No account</li>
-          <li>Network only when you ask</li>
+          <li>Update check can be turned off</li>
           <li>Agents read-only, opt-in</li>
         </ul>
       </div>
@@ -65,7 +66,7 @@
             <p>To build a scan, sweep looks at the following. Apart from the comparison of ignored worktree files below, it does not open your source files, documents or session transcripts.</p>
           </div>
           <dl class="rows block">
-            <div><dt>Known tool locations</dt><dd>Sizes and modification dates of files in package caches, temp folders, virtual disks and agent data folders.</dd></div>
+            <div><dt>Known tool locations</dt><dd>Sizes and modification dates of files in package caches and agent data folders, and on Windows in temp folders and virtual disks.</dd></div>
             <div><dt>Git state</dt><dd>For the repositories it finds: the worktree list, status (including the names of ignored files), branch and commit identifiers.</dd></div>
             <div><dt>The process table</dt><dd>Names, command lines, working directories, memory and start times.</dd></div>
             <div><dt>The Claude Code session registry</dt><dd>Only to learn which folders have a live session. sweep reads the <code>.json</code> entries under <code>~/.claude/sessions</code>, never the <code>.key</code> files beside them.</dd></div>
@@ -84,7 +85,22 @@
         </div>
         <div>
           <div class="prose">
-            <p>What sweep writes is in one folder, the state directory: <code>%LOCALAPPDATA%\sweep</code> by default, or the folder named by <code>SWEEP_STATE_DIR</code>.</p>
+            <p>What sweep writes is in one folder, the state directory: the folder named by <code>SWEEP_STATE_DIR</code> if you set it, and otherwise the one below for your system.</p>
+          </div>
+          <div class="table-scroll block" tabindex="0" role="region" aria-label="State directory on each system">
+            <table class="gates">
+              <thead>
+                <tr><th scope="col">System</th><th scope="col">State directory</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>Windows</td><td><code>%LOCALAPPDATA%\sweep</code></td></tr>
+                <tr><td>macOS</td><td><code>~/Library/Application Support/sweep</code></td></tr>
+                <tr><td>Linux</td><td><code>$XDG_STATE_HOME/sweep</code>, by default <code>~/.local/state/sweep</code></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="prose block">
+            <p>It holds:</p>
           </div>
           <div class="table-scroll block" tabindex="0" role="region" aria-label="Files in the state directory">
             <table class="gates">
@@ -95,7 +111,7 @@
                 <tr><td><code>journal.jsonl</code></td><td>One line per action: time, run id, trigger (manual, daemon, or session for the session end hook), label, path, action, size, outcome, and for a removed worktree its branch and commit.</td></tr>
                 <tr><td><code>config.toml</code></td><td>Your settings. Present only once settings have been saved from the app or written by hand.</td></tr>
                 <tr><td><code>last-scan.json</code></td><td>The most recent scan: candidate labels, paths, sizes, verdicts, reasons and actions. A reason can name a few ignored files of a worktree.</td></tr>
-                <tr><td><code>quarantine\</code></td><td>The items moved out of place by a clean, grouped by run, until they are restored or purged. These are your original files.</td></tr>
+                <tr><td><code>quarantine/</code></td><td>The items moved out of place by a clean, grouped by run, until they are restored or purged. These are your original files.</td></tr>
                 <tr><td><code>sweep.lock</code></td><td>A lock file that keeps two runs from acting at once. It holds the id of the last run.</td></tr>
                 <tr><td><code>cleaner-stdout.log</code></td><td>The standard output of the last tool cleaner, or Docker command of a data disk compaction, that sweep ran; a compaction lists the ids of the running containers. Overwritten each time.</td></tr>
                 <tr><td><code>cleaner-stderr.log</code></td><td>The error output of that same command. Overwritten each time.</td></tr>
@@ -103,16 +119,15 @@
             </table>
           </div>
           <div class="prose block">
-            <p>These files contain paths from your machine, which can include project and user names. They are not encrypted and are readable by your Windows account. <code>sweep ps</code> shows process command lines on screen and does not store them.</p>
-            <p>The desktop app adds four things outside that folder.</p>
+            <p>These files contain paths from your machine, which can include project and user names. They are not encrypted and are readable by your user account. <code>sweep ps</code> shows process command lines on screen and does not store them. The setting that turns the update check off is <code>check_updates</code> in <code>config.toml</code>.</p>
+            <p>The desktop app adds a few things outside that folder.</p>
           </div>
           <dl class="rows block">
-            <div><dt>WebView data folder</dt><dd><code>%LOCALAPPDATA%\dev.sweep.app</code> holds the WebView's own cache and local storage.</dd></div>
-            <div><dt>Language preference</dt><dd>Kept in the WebView's local storage, inside that folder, once you pick a language in Settings. Automatic detection stores nothing.</dd></div>
-            <div><dt>Start with Windows</dt><dd>While the switch is on, a value named <code>Sweep</code> exists under <code>HKCU\Software\Microsoft\Windows\CurrentVersion\Run</code>. It holds the path of the app and the <code>--background</code> flag.</dd></div>
-            <div><dt>API key</dt><dd>Only if you save one for the second opinion from Claude: an entry <code>anthropic-api-key</code> of service <code>sweep</code> in Windows Credential Manager. "Remove key" in Settings deletes it.</dd></div>
+            <div><dt>WebView data</dt><dd>The WebView's own cache and local storage. The local storage holds the interface language once you pick one in Settings; automatic detection stores nothing. Windows: <code>%LOCALAPPDATA%\dev.sweep.app</code>. macOS: <code>~/Library/WebKit/dev.sweep.app</code> and <code>~/Library/Caches/dev.sweep.app</code>. Linux: <code>~/.local/share/dev.sweep.app</code> (under <code>$XDG_DATA_HOME</code> if you set it).</dd></div>
+            <div><dt>Start at login</dt><dd>Present only while the switch ("Start with Windows", "Open at login", "Start at login") is on. It holds the path of the app and the <code>--background</code> flag. Windows: a value named <code>Sweep</code> under <code>HKCU\Software\Microsoft\Windows\CurrentVersion\Run</code>. macOS: <code>~/Library/LaunchAgents/dev.sweep.app.plist</code>. Linux: <code>~/.config/autostart/dev.sweep.app.desktop</code> (under <code>$XDG_CONFIG_HOME</code> if you set it).</dd></div>
+            <div><dt>API key</dt><dd>Only if you save one for the second opinion from Claude: an entry <code>anthropic-api-key</code> of service <code>sweep</code> in Windows Credential Manager, the macOS Keychain, or the Secret Service on Linux (GNOME Keyring, KWallet). On Linux the app also caches a copy in the kernel keyring (keyutils), in memory only, which stays until you restart or expires a few days after you log out. "Remove key" in Settings deletes both copies.</dd></div>
           </dl>
-          <p class="note block">The app loads its interface and fonts from its own bundle. It contacts a server only for the second opinion from Claude, below.</p>
+          <p class="note block">The app loads its interface and fonts from its own bundle. It contacts a server only for the update check and the second opinion from Claude, below.</p>
         </div>
       </div>
     </section>
@@ -125,9 +140,30 @@
         </div>
         <div>
           <div class="prose">
-            <p><strong>On its own, nothing.</strong> sweep does not send data to its author or to anyone else. The one outbound call is the second opinion from Claude, and only when you ask for it.</p>
+            <p><strong>On its own, nothing about your disk.</strong> sweep does not send data to its author or to anyone else. The CLI makes no network request. The desktop app makes two kinds, described below: the update check, on by default, which sends nothing about your disk; and the second opinion from Claude, only when you ask for it.</p>
             <p>The tools sweep runs on your behalf are your own installed tools and behave as they normally do: <code>uv cache prune</code>, <code>pnpm store prune</code>, <code>git worktree remove</code>, and for review items you approve, <code>npm cache clean</code>, <code>pip cache purge</code>, <code>docker image prune</code>, <code>docker builder prune</code>, and <code>docker desktop stop</code>, <code>diskpart</code>, <code>docker desktop start</code> and <code>docker start</code> to compact Docker's data disk.</p>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="updates" aria-labelledby="updates-title">
+      <div class="wrap section-grid">
+        <div>
+          <span class="label">On by default, desktop app</span>
+          <h2 id="updates-title">Update check.</h2>
+        </div>
+        <div>
+          <div class="prose">
+            <p>The desktop app looks for a new version about a minute after it starts, then once a day while it runs, also when it runs in the tray with no window. "Check now" in Settings runs one check when you press it.</p>
+          </div>
+          <dl class="rows block">
+            <div><dt>Where it goes</dt><dd>One HTTPS <code>GET</code> request for <code>latest.json</code> to <code>github.com</code> (<code>https://github.com/jrmy-dev/sweep/releases/latest/download/latest.json</code>), which GitHub redirects to its asset host. The file lists the latest version, its release notes, and the address and signature of each package.</dd></div>
+            <div><dt>What it sends</dt><dd>Nothing about your disk, your files, your scans or your settings. As with any download, GitHub sees your IP address and the request's user agent, and handles them under its own terms.</dd></div>
+            <div><dt>The download</dt><dd>Only when you press Install, from the same GitHub release and asset host. The package is checked against the signing key built into the app before it is installed.</dd></div>
+            <div><dt>Turning it off</dt><dd>Turn off "Check for updates automatically" in Settings (<code>check_updates = false</code> in <code>config.toml</code>). The app then makes no request on its own; "Check now" still works when you press it.</dd></div>
+            <div><dt>Builds without an update key</dt><dd>A copy built without an update signing key, such as one you build from source, never checks.</dd></div>
+          </dl>
         </div>
       </div>
     </section>
@@ -167,8 +203,23 @@
             <div><dt>Where it goes</dt><dd>One request from your machine to the Claude API (Claude Haiku), under your own Anthropic account, its terms and its billing.</dd></div>
             <div><dt>What it sends</dt><dd>For each review item of the last scan, up to 40: its label, kind, size in bytes and the one-sentence reason sweep gave, in English, plus the interface language. A label can hold a folder, repository or WSL distribution name; when two items share a label, the path sweep appends to tell them apart is cut off before sending. A reason can name up to three ignored files of a worktree, by their path inside that worktree.</dd></div>
             <div><dt>Never sent</dt><dd>The item's path, file contents, the planned action, safe or keep items, the journal or process lists.</dd></div>
-            <div><dt>The key</dt><dd>Kept in Windows Credential Manager, never in the settings file, the journal or the scan.</dd></div>
+            <div><dt>The key</dt><dd>Kept in the system's credential store (Windows Credential Manager, the macOS Keychain, or the Secret Service on Linux), never in the settings file, the journal or the scan; on Linux a copy is also cached in the kernel keyring, as described above. "Remove key" deletes it. Turning the setting off keeps the key but sends nothing. On macOS, because the app is signed ad hoc, the first use of the key after each update may make macOS ask whether Sweep may read it from the keychain; "Always Allow" stops the question until the next update.</dd></div>
             <div><dt>Advice only</dt><dd>The answer is shown next to each item and kept in memory until the next scan. It never changes a verdict, never selects an item and never reaches the background loop, the CLI or the MCP server.</dd></div>
+          </dl>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="website" aria-labelledby="website-title">
+      <div class="wrap section-grid">
+        <div>
+          <span class="label">Website</span>
+          <h2 id="website-title">This website.</h2>
+        </div>
+        <div>
+          <dl class="rows block">
+            <div><dt>No cookies, no analytics</dt><dd>No cookies, no analytics or tracking, and nothing stored in your browser. The pages, fonts and images all come from this site.</dd></div>
+            <div><dt>One request to GitHub</dt><dd>The home page asks <code>api.github.com</code> for the latest release of sweep, to show the names and sizes of the files to download. As with any request, GitHub sees your IP address, your browser's user agent and the address of this site, and handles them under its own terms. Nothing else is sent. If the request fails or is blocked, the page still lists every installer.</dd></div>
           </dl>
         </div>
       </div>
@@ -182,14 +233,15 @@
         </div>
         <div>
           <ol class="steps">
-            <li><span><strong>Turn off "Start with Windows"</strong> in the app's Settings. This removes the registry value. By hand: delete the value <code>Sweep</code> under <code>HKCU\Software\Microsoft\Windows\CurrentVersion\Run</code>.</span></li>
-            <li><span><strong>Quit the app</strong> from its tray menu, and stop <code>sweep daemon</code> if you run it.</span></li>
+            <li><span><strong>Turn off the start at login switch</strong> in the app's Settings ("Start with Windows", "Open at login" on macOS, "Start at login" on Linux). This removes its entry. By hand: on Windows, delete the value <code>Sweep</code> under <code>HKCU\Software\Microsoft\Windows\CurrentVersion\Run</code>; on macOS, delete <code>~/Library/LaunchAgents/dev.sweep.app.plist</code>; on Linux, delete <code>~/.config/autostart/dev.sweep.app.desktop</code>.</span></li>
+            <li><span><strong>Remove the API key</strong>, if you saved one, with "Remove key" in Settings. By hand: delete the <code>sweep</code> entry in Windows Credential Manager, in Keychain Access on macOS, or in your keyring app on Linux (such as Passwords and Keys, or KWalletManager). On Linux that leaves the copy cached in the kernel keyring, which only "Remove key" clears, until you restart or it expires a few days after you log out.</span></li>
+            <li><span><strong>Quit the app</strong> from its tray menu (the menu bar on macOS), and stop <code>sweep daemon</code> if you run it.</span></li>
             <li><span><strong>Unregister the MCP server and the session hooks</strong> in your agent's settings, if you registered them.</span></li>
             <li><span><strong>Restore what you still want</strong> from the quarantine with <code>sweep undo &lt;run-id&gt;</code>. <code>sweep history</code> lists the run ids.</span></li>
-            <li><span><strong>Delete the state directory</strong>, <code>%LOCALAPPDATA%\sweep</code>. This permanently deletes the quarantine with it.</span></li>
-            <li><span><strong>If you used the desktop app</strong>, also delete the <code>dev.sweep.app</code> folder under <code>%LOCALAPPDATA%</code>, and if you saved an API key, remove it in Settings first or delete the <code>sweep</code> entry in Windows Credential Manager.</span></li>
+            <li><span><strong>Delete the state directory</strong>: <code>%LOCALAPPDATA%\sweep</code> on Windows, <code>~/Library/Application Support/sweep</code> on macOS, <code>~/.local/state/sweep</code> on Linux (<code>$XDG_STATE_HOME/sweep</code> if you set <code>XDG_STATE_HOME</code>), or the folder you set in <code>SWEEP_STATE_DIR</code>. This permanently deletes the quarantine with it.</span></li>
+            <li><span><strong>If you used the desktop app</strong>, also delete its WebView data: <code>%LOCALAPPDATA%\dev.sweep.app</code> on Windows; <code>~/Library/WebKit/dev.sweep.app</code> and <code>~/Library/Caches/dev.sweep.app</code> on macOS; <code>~/.local/share/dev.sweep.app</code> on Linux.</span></li>
           </ol>
-          <p class="note block">Removing the binaries then leaves nothing of sweep behind.</p>
+          <p class="note block">Removing the app and the binaries then leaves nothing of sweep behind.</p>
         </div>
       </div>
     </section>
