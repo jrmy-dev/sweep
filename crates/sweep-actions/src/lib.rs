@@ -52,13 +52,30 @@ impl State {
         let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path)?;
         match file.try_lock() {
             Ok(()) => Ok(Lock { file }),
-            Err(TryLockError::WouldBlock) => Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                format!("another sweep instance is running (lock held on {}); try again when it is done", path.display()),
-            )),
+            Err(TryLockError::WouldBlock) => Err(io::Error::new(io::ErrorKind::WouldBlock, Locked { path })),
             Err(TryLockError::Error(e)) => Err(e),
         }
     }
+}
+
+/// The error inside the `io::Error` that `State::lock` returns when another instance holds the
+/// lock, so a caller can tell it apart without reading the English message.
+#[derive(Debug)]
+pub struct Locked {
+    path: PathBuf,
+}
+
+impl std::fmt::Display for Locked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "another sweep instance is running (lock held on {}); try again when it is done", self.path.display())
+    }
+}
+
+impl std::error::Error for Locked {}
+
+/// Whether `error` is the lock conflict of `State::lock`.
+pub fn is_locked(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|inner| inner.is::<Locked>())
 }
 
 /// Held for the whole of a mutating operation; released when dropped or when the process dies.

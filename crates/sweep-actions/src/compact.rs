@@ -7,6 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use sweep_core::candidate::Text;
 use sweep_core::rules::docker;
 use sweep_core::size::is_reparse_point;
 use sweep_core::{Candidate, ScanConfig};
@@ -43,13 +44,13 @@ struct Machine {
 
 impl Machine {
     fn desktop(&self, verb: &str) -> Result<(), String> {
-        tool::run(&self.docker, &["desktop".to_owned(), verb.to_owned()], &self.cwd, DOCKER_TIMEOUT).map(drop)
+        tool::run(&self.docker, &["desktop".to_owned(), verb.to_owned()], &self.cwd, DOCKER_TIMEOUT).map(drop).map_err(|failure| failure.error)
     }
 
     /// Asks Docker Desktop's own engine, never the one the user's shell points to.
     fn engine(&self, args: &[&str]) -> Result<String, String> {
         let args: Vec<String> = docker::ENGINE.iter().chain(args).map(|arg| (*arg).to_owned()).collect();
-        tool::output(&self.docker, &args, &self.cwd, DOCKER_TIMEOUT)
+        tool::output(&self.docker, &args, &self.cwd, DOCKER_TIMEOUT).map_err(|failure| failure.error)
     }
 }
 
@@ -127,7 +128,7 @@ fn command_line(file: &Path, consumer: &Path) -> Option<String> {
 /// Only ever called for an approved candidate of a run that a person started.
 pub(crate) fn run(run: &mut Run, config: &ScanConfig, candidate: &Candidate) -> io::Result<()> {
     let Some(docker) = run.resolve("docker") else {
-        return run.skip(candidate, "docker was not found on PATH".into());
+        return run.skip(candidate, "docker was not found on PATH".into(), Text::new("journal.not_on_path").with("tool", "docker"));
     };
     let host = Machine { docker, cwd: run.state.root.clone() };
     // Settings that cannot be read fall back to the default, which is to restart.
@@ -141,17 +142,17 @@ pub(crate) fn compact(run: &mut Run, config: &ScanConfig, candidate: &Candidate,
     // Worked out again rather than taken from the candidate, which comes from a report on disk.
     let (folder, file) = docker::data_disk(config);
     if candidate.path != folder {
-        return run.skip(candidate, "not Docker Desktop's data disk".into());
+        return run.skip(candidate, "not Docker Desktop's data disk".into(), Text::new("journal.not_docker_disk"));
     }
     if !fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file() && !is_reparse_point(&meta)) {
-        return run.skip(candidate, "the data disk was not found where Docker Desktop keeps it".into());
+        return run.skip(candidate, "the data disk was not found where Docker Desktop keeps it".into(), Text::new("journal.docker_disk_missing"));
     }
     // Checked before Docker is stopped for nothing.
     if command_line(&file, Path::new("diskpart.exe")).is_none() {
-        return run.skip(candidate, UNSAFE_PATH.into());
+        return run.skip(candidate, UNSAFE_PATH.into(), Text::new("journal.unsafe_disk_path"));
     }
     let Some(was_running) = host.docker_running() else {
-        return run.skip(candidate, "could not read the process table".into());
+        return run.skip(candidate, "could not read the process table".into(), Text::new("journal.no_process_table"));
     };
     // Listed before anything stops; `None` when Docker would not say.
     let containers = if was_running && restart { host.running_containers() } else { Some(Vec::new()) };
@@ -162,15 +163,17 @@ pub(crate) fn compact(run: &mut Run, config: &ScanConfig, candidate: &Candidate,
     entry.note = was_running.then(|| "Docker Desktop is stopped meanwhile: start it again if this run never finished".into());
     journal::append(run.state, &entry)?;
 
-    let compacted = (|| {
+    let compacted = (|| -> Result<(), (String, Option<Text>)> {
         if was_running {
-            host.stop_docker().map_err(|e| format!("Docker Desktop did not stop: {e}"))?;
+            let not_stopped = |e: String| (format!("Docker Desktop did not stop: {e}"), Some(Text::new("journal.docker_not_stopped").with("error", e)));
+            host.stop_docker().map_err(not_stopped)?;
         }
         if !host.wait_released(&file) {
             // Not ended for the user: `wsl --shutdown` would also stop distributions that are not Docker's.
-            return Err("the disk is still in use; another WSL distribution may keep it open (`wsl --shutdown` ends them all), then try again".into());
+            let error = "the disk is still in use; another WSL distribution may keep it open (`wsl --shutdown` ends them all), then try again";
+            return Err((error.into(), Some(Text::new("journal.disk_in_use"))));
         }
-        host.compact(&file)
+        host.compact(&file).map_err(|error| (error, None))
     })();
     // Docker comes back whatever happened, a declined prompt included.
     let restarted = if was_running { host.start_docker() } else { Ok(()) };
@@ -192,7 +195,7 @@ pub(crate) fn compact(run: &mut Run, config: &ScanConfig, candidate: &Candidate,
         Some([unchanged, not_restarted, left_stopped].into_iter().flatten().collect::<Vec<_>>().join("; ")).filter(|note| !note.is_empty());
     entry.outcome = match compacted {
         Ok(()) => Outcome::Done,
-        Err(error) => Outcome::Failed { error },
+        Err((error, error_text)) => Outcome::Failed { error, error_text },
     };
     run.record(entry)
 }
@@ -354,7 +357,7 @@ mod tests {
             let fx = Fixture::new(&format!("failure-{index}"));
             let failed = fx.compact(&host);
             assert_eq!(*host.steps.borrow(), steps);
-            assert!(matches!(&failed.outcome, Outcome::Failed { error: e } if e.contains(error)), "{failed:?}");
+            assert!(matches!(&failed.outcome, Outcome::Failed { error: e, .. } if e.contains(error)), "{failed:?}");
             assert_eq!(failed.bytes, 0);
             assert_eq!(fs::metadata(docker::data_disk(&fx.config).1).unwrap().len(), 1000);
             assert_eq!(fx.journal().len(), 2);
@@ -414,7 +417,7 @@ mod tests {
         let fx = Fixture::new("gates");
         let skipped = |fx: &Fixture, host: &Fake, reason: &str| {
             let entry = fx.compact(host);
-            assert!(matches!(&entry.outcome, Outcome::Skipped { reason: r } if r.contains(reason)), "{entry:?}");
+            assert!(matches!(&entry.outcome, Outcome::Skipped { reason: r, .. } if r.contains(reason)), "{entry:?}");
             assert!(host.steps.borrow().is_empty());
         };
         skipped(&fx, &Fake { running: None, ..Fake::working() }, "process table");

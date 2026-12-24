@@ -136,7 +136,7 @@
                 <tr><th scope="row">5</th><td>Uncommitted or untracked files exist</td><td class="verdict v-keep">keep</td></tr>
                 <tr><th scope="row">6</th><td>Commits exist on no remote and on no other local branch, unless the default branch already holds every file the branch changed, as after a squash merge</td><td class="verdict v-keep">keep</td></tr>
                 <tr><th scope="row">7</th><td>Ignored files that a build cannot recreate, such as <code>.env</code> or a local database</td><td class="verdict v-review">review, by hand only</td></tr>
-                <tr><th scope="row">8</th><td>Session registry or process working directories could not be read</td><td class="verdict v-review">review</td></tr>
+                <tr><th scope="row">8</th><td>Session registry or process working directories could not be read</td><td class="verdict v-review">review, by hand only</td></tr>
                 <tr><th scope="row">9</th><td>Not inside an agent-managed worktree folder</td><td class="verdict v-review">review</td></tr>
                 <tr><th scope="row">10</th><td>Active within the minimum age (3 days by default)</td><td class="verdict v-review">review</td></tr>
               </tbody>
@@ -171,7 +171,7 @@
             <div><dt>Agent memory folders</dt><dd>Session history is measured and reported for review. Memory folders are skipped by name whatever their age, and sweep has no action that deletes transcripts.</dd></div>
             <div><dt>Links and junctions</dt><dd>Symbolic links and junctions are never followed, and never moved to quarantine on their own: a build folder that is itself a link is not a candidate. Links inside a folder that is moved go with it, untouched.</dd></div>
             <div><dt>Running processes</dt><dd><code>sweep ps</code> lists leftover agent processes and the memory they hold. There is no command that ends one.</dd></div>
-            <div><dt>Anything, on an agent's request</dt><dd>The MCP tools and the session hook are read-only. An agent can see the scan; it cannot start a clean.</dd></div>
+            <div><dt>Anything, on an agent's request</dt><dd>The MCP tools and the SessionStart hook are read-only. An agent can see the scan; it cannot start a clean. The one hook that acts is the opt-in SessionEnd hook: when a session ends, it removes that session's own worktree only if it passes every gate, through the same checks and journal as a manual clean.</dd></div>
             <div><dt>Unknown locations</dt><dd>sweep reports a fixed list of known tool locations and the repositories it finds. It does not hunt for large files across the drive.</dd></div>
           </dl>
         </div>
@@ -225,7 +225,8 @@
             <div><dt>Low disk space</dt><dd>Under the alert threshold (50 GB free by default) the tray tooltip says so after the next background pass and the free-space figure in the app sidebar is highlighted. There is no pop-up notification.</dd></div>
             <div><dt>MCP server</dt><dd><code>sweep mcp</code> gives an agent four read-only tools: disk status, cleanup candidates, cleanup history and leftover processes. They read the last saved scan and never start one.</dd></div>
             <div><dt>Session hook</dt><dd><code>sweep hook</code> is a Claude Code SessionStart hook. When space is low it tells the agent so in one line; otherwise it prints nothing.</dd></div>
-            <div><dt>Registration</dt><dd>The MCP server and the hook do nothing until you register them. <code>sweep install</code> prints the commands and changes nothing itself.</dd></div>
+            <div><dt>Session end hook</dt><dd><code>sweep session-end</code> is an optional Claude Code SessionEnd hook, and the only one that changes the disk. When a session really ends, it removes the linked worktree the session was started in, but only once every gate passes, the session's end standing in for the minimum age. A worktree that is dirty, holds commits found nowhere else or is still in use stays, and the journal says why.</dd></div>
+            <div><dt>Registration</dt><dd>The MCP server and the hooks do nothing until you register them. <code>sweep install</code> prints the commands and changes nothing itself.</dd></div>
           </dl>
         </div>
       </div>
@@ -270,11 +271,11 @@
           </div>
           <div>
             <h3>Does it send my data anywhere?</h3>
-            <p>Not on its own. There is no telemetry and no account. The journal, configuration, last scan and quarantine stay in a folder under your local app data. If you register the MCP server with an agent, that agent can read sizes, paths, verdicts, history and a shortened process list, and handles them like anything else it reads; see the <a href="privacy.html">privacy page</a>. The desktop app can also ask Claude for a second opinion on review items: it is off by default, uses your own API key, runs only when you press "Ask Claude", sends each item's label, kind, size and reason (never paths or file contents), and only shows advice that never changes what is cleaned.</p>
+            <p>Not on its own. There is no telemetry and no account. The journal, configuration, last scan and quarantine stay in a folder under your local app data. If you register the MCP server with an agent, that agent can read sizes, paths, verdicts, history and a shortened process list, and handles them like anything else it reads; see the <a href="privacy.html">privacy page</a>. The desktop app can also ask Claude for a second opinion on review items: it is off by default, uses your own API key, runs only when you press "Ask Claude", sends each item's label, kind, size and reason (never the item's path or file contents), and only shows advice that never changes what is cleaned.</p>
           </div>
           <div>
             <h3>Can an agent clean for me?</h3>
-            <p>No. The MCP tools are read-only, and the session hook only prints a warning. Cleaning takes a person running <code>sweep clean --apply</code> or pressing the button in the app, or the background loop acting on the safe rules you allowed in the settings.</p>
+            <p>No. The MCP tools are read-only, and the SessionStart hook only prints a warning. Cleaning takes a person running <code>sweep clean --apply</code> or pressing the button in the app, the background loop acting on the safe rules you allowed in the settings, or, if you added it, the SessionEnd hook removing the worktree of a session that just ended once every gate passes.</p>
           </div>
           <div>
             <h3>How do I clean a review item?</h3>
@@ -298,7 +299,7 @@
           </div>
           <div>
             <h3>Which languages does it speak?</h3>
-            <p>The desktop app ships in English, French, Spanish, German, Portuguese, Italian, Japanese and Simplified Chinese. It picks the language from your system at launch, and you can change it in Settings. The command line, and the verdict reasons that come from the engine, are in English.</p>
+            <p>The desktop app ships in English, French, Spanish, German, Portuguese, Italian, Japanese and Simplified Chinese. It picks the language from your system at launch, and you can change it in Settings. Verdict reasons and manual hints show in that language too. The command line, the journal and the MCP tools stay in English, and a scan saved by an older version shows its reasons in English until the next scan.</p>
           </div>
         </div>
       </div>

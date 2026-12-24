@@ -188,7 +188,7 @@ fn main() -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&found)?);
             } else {
                 for l in &found {
-                    println!("{:>9}  pid {:<6}  {:<14}  up {:>4} h  {}", human(l.memory_bytes), l.pid, l.name, l.age_secs / 3600, l.reason);
+                    println!("{:>9}  PID {:<6}  {:<14}  up {:>4} h  {}", human(l.memory_bytes), l.pid, l.name, l.age_secs / 3600, l.reason);
                     println!("{:>20}{}", "", l.command);
                 }
                 println!("\n{} leftover process(es) holding {}", found.len(), human(found.iter().map(|l| l.memory_bytes).sum()));
@@ -347,8 +347,8 @@ fn print_entries(entries: &[Entry]) {
             Outcome::Done => "freed".to_owned(),
             Outcome::Restored => "restored".to_owned(),
             Outcome::Purged => "purged".to_owned(),
-            Outcome::Skipped { reason } => format!("skipped: {reason}"),
-            Outcome::Failed { error } => format!("failed: {error}"),
+            Outcome::Skipped { reason, .. } => format!("skipped: {reason}"),
+            Outcome::Failed { error, .. } => format!("failed: {error}"),
         };
         println!(
             "{}  run {}  {trigger:<6}  {:<18}  {:>9}  {outcome}\n{:>20}{}",

@@ -160,10 +160,15 @@ mod tests {
         let journal = journal::read_all(&state).unwrap();
         assert_eq!((journal.len(), &journal[0].outcome), (1, &entries[0].outcome));
         assert!(
-            matches!(&journal[0].outcome, Outcome::Skipped { reason } if reason.contains("1 uncommitted")),
+            matches!(&journal[0].outcome, Outcome::Skipped { reason, .. } if reason.contains("1 uncommitted")),
             "{:?}",
             journal[0].outcome
         );
+        // The app translates both the wrapper and the scan's own reason inside it.
+        let Outcome::Skipped { reason_text: Some(text), .. } = &journal[0].outcome else { panic!("{:?}", journal[0].outcome) };
+        let param = |name: &str| text.params.get(name).map(String::as_str);
+        assert_eq!((text.key.as_str(), param("reason_key"), param("count")), ("journal.not_safe", Some("reason.wt_dirty"), Some("1")));
+        assert!(param("reason").is_some_and(|reason| reason.contains("1 uncommitted")));
         assert_eq!(journal[0].trigger, Trigger::Session);
     }
 
@@ -202,7 +207,7 @@ mod tests {
         let entries = reap_with(&state, &config, busy, Duration::from_millis(50), Duration::from_millis(10)).unwrap();
         assert!(polls > 1);
         assert!(worktree.exists());
-        assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason } if reason.contains("live Claude Code session")));
+        assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason, .. } if reason.contains("live Claude Code session")));
         assert_eq!(journal::read_all(&state).unwrap()[0].outcome, entries[0].outcome);
     }
 }

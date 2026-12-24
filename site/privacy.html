@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Privacy: sweep</title>
-  <meta name="description" content="sweep is a local tool. It makes no network calls, has no telemetry and needs no account. This page says what it reads, what it stores, what a connected agent can see and how to delete it.">
+  <meta name="description" content="sweep is a local tool. It has no telemetry, needs no account and makes no network call unless you ask for the optional second opinion from Claude. This page says what it reads, what it stores, what a connected agent can see and how to delete it.">
   <meta name="color-scheme" content="light dark">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Privacy: sweep">
-  <meta property="og:description" content="sweep is a local tool. It makes no network calls, has no telemetry and needs no account.">
+  <meta property="og:description" content="sweep is a local tool. It has no telemetry, needs no account and makes no network call unless you ask for the optional second opinion from Claude.">
   <meta property="og:image" content="og-image.png">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="stylesheet" href="styles.css">
@@ -42,7 +42,7 @@
   <main id="main">
     <section class="hero" aria-labelledby="privacy-title">
       <div class="wrap">
-        <p class="status">Privacy. Last updated 18 December 2026.</p>
+        <p class="status">Privacy. Last updated 23 December 2026.</p>
         <h1 id="privacy-title">sweep sends nothing unless you ask.</h1>
         <p class="lead">sweep is a local tool. It has no telemetry, needs no account and sends nothing on its own. This page says what it reads, what it stores and where, what an AI agent can see if you connect one, and what the optional second opinion from Claude sends.</p>
         <ul class="hero-facts">
@@ -62,13 +62,14 @@
         </div>
         <div>
           <div class="prose">
-            <p>To build a scan, sweep looks at the following. It does not open your source files, documents or session transcripts.</p>
+            <p>To build a scan, sweep looks at the following. Apart from the comparison of ignored worktree files below, it does not open your source files, documents or session transcripts.</p>
           </div>
           <dl class="rows block">
             <div><dt>Known tool locations</dt><dd>Sizes and modification dates of files in package caches, temp folders, virtual disks and agent data folders.</dd></div>
             <div><dt>Git state</dt><dd>For the repositories it finds: the worktree list, status (including the names of ignored files), branch and commit identifiers.</dd></div>
             <div><dt>The process table</dt><dd>Names, command lines, working directories, memory and start times.</dd></div>
-            <div><dt>The Claude Code session registry</dt><dd>Only to learn which folders have a live session.</dd></div>
+            <div><dt>The Claude Code session registry</dt><dd>Only to learn which folders have a live session. sweep reads the <code>.json</code> entries under <code>~/.claude/sessions</code>, never the <code>.key</code> files beside them.</dd></div>
+            <div><dt>Ignored files of a worktree</dt><dd>For an ignored file that a build cannot recreate, its content and that of the file at the same path in the repository's main checkout, to tell whether the worktree holds the only copy. Only when both exist with the same size, at most 64 MiB per path, and never when the compared file or folder is itself a link. They are compared byte for byte in memory; nothing of the content is stored or sent.</dd></div>
           </dl>
           <p class="note block">The git commands sweep runs, such as <code>git status</code>, compare working files with the index, as git always does, and report only their state.</p>
         </div>
@@ -91,18 +92,19 @@
                 <tr><th scope="col">File</th><th scope="col">Contents</th></tr>
               </thead>
               <tbody>
-                <tr><td><code>journal.jsonl</code></td><td>One line per action: time, run id, trigger (manual or daemon), label, path, action, size, outcome, and for a removed worktree its branch and commit.</td></tr>
+                <tr><td><code>journal.jsonl</code></td><td>One line per action: time, run id, trigger (manual, daemon, or session for the session end hook), label, path, action, size, outcome, and for a removed worktree its branch and commit.</td></tr>
                 <tr><td><code>config.toml</code></td><td>Your settings. Present only once settings have been saved from the app or written by hand.</td></tr>
                 <tr><td><code>last-scan.json</code></td><td>The most recent scan: candidate labels, paths, sizes, verdicts, reasons and actions. A reason can name a few ignored files of a worktree.</td></tr>
                 <tr><td><code>quarantine\</code></td><td>The items moved out of place by a clean, grouped by run, until they are restored or purged. These are your original files.</td></tr>
                 <tr><td><code>sweep.lock</code></td><td>A lock file that keeps two runs from acting at once. It holds the id of the last run.</td></tr>
-                <tr><td><code>cleaner-stderr.log</code></td><td>The error output of the last tool cleaner sweep ran. Overwritten each time.</td></tr>
+                <tr><td><code>cleaner-stdout.log</code></td><td>The standard output of the last tool cleaner, or Docker command of a data disk compaction, that sweep ran; a compaction lists the ids of the running containers. Overwritten each time.</td></tr>
+                <tr><td><code>cleaner-stderr.log</code></td><td>The error output of that same command. Overwritten each time.</td></tr>
               </tbody>
             </table>
           </div>
           <div class="prose block">
             <p>These files contain paths from your machine, which can include project and user names. They are not encrypted and are readable by your Windows account. <code>sweep ps</code> shows process command lines on screen and does not store them.</p>
-            <p>The desktop app adds three things outside that folder.</p>
+            <p>The desktop app adds four things outside that folder.</p>
           </div>
           <dl class="rows block">
             <div><dt>WebView data folder</dt><dd><code>%LOCALAPPDATA%\dev.sweep.app</code> holds the WebView's own cache and local storage.</dd></div>
@@ -138,12 +140,13 @@
         </div>
         <div>
           <div class="prose">
-            <p>sweep can expose information to an AI coding agent in two ways. Neither is active unless you register it yourself; <code>sweep install</code> only prints the commands and changes nothing.</p>
+            <p>sweep can be connected to an AI coding agent in three ways. None is active unless you register it yourself; <code>sweep install</code> only prints the commands and changes nothing.</p>
           </div>
           <dl class="rows block">
             <div><dt>MCP server</dt><dd><code>sweep mcp</code> is a local program the agent starts and talks to over standard input and output. It gives the agent read access to free and total disk space, the last scan (labels, paths, sizes, verdicts, reasons and actions), the 50 most recent journal entries, and a shortened list of leftover processes: pid, name, memory, age, and the program with its script name, without arguments or working directory.</dd></div>
             <div><dt>Session hook</dt><dd><code>sweep hook</code> prints one line with the amount of free space when disk space is low, for the agent to read. Otherwise it prints nothing.</dd></div>
-            <div><dt>Read-only</dt><dd>Neither can clean, restore or change settings.</dd></div>
+            <div><dt>Session end hook</dt><dd><code>sweep session-end</code> reads the folder the session was started in and the end reason Claude Code passes to the hook. It may remove the linked worktree around that folder, only when every gate a safe verdict needs passes (the session's end stands in for the minimum age), and journals it with the trigger <code>session</code>. It sends nothing to the agent.</dd></div>
+            <div><dt>Limits</dt><dd>The MCP server and the session hook cannot clean, restore or change settings. The session end hook only removes that one worktree.</dd></div>
           </dl>
           <p class="note block">Whatever an agent reads this way becomes part of its conversation and is handled by that agent's provider under their terms, like anything else the agent reads on your machine.</p>
         </div>
@@ -162,8 +165,8 @@
           </div>
           <dl class="rows block">
             <div><dt>Where it goes</dt><dd>One request from your machine to the Claude API (Claude Haiku), under your own Anthropic account, its terms and its billing.</dd></div>
-            <div><dt>What it sends</dt><dd>For each review item of the last scan, up to 40: its label, kind, size in bytes and the one-sentence reason sweep gave, plus the interface language. A label can hold a folder, repository or WSL distribution name; a reason can hold a branch name or a few ignored file names.</dd></div>
-            <div><dt>Never sent</dt><dd>Paths, file contents, the planned action, safe or keep items, the journal or process lists.</dd></div>
+            <div><dt>What it sends</dt><dd>For each review item of the last scan, up to 40: its label, kind, size in bytes and the one-sentence reason sweep gave, in English, plus the interface language. A label can hold a folder, repository or WSL distribution name; when two items share a label, the path sweep appends to tell them apart is cut off before sending. A reason can name up to three ignored files of a worktree, by their path inside that worktree.</dd></div>
+            <div><dt>Never sent</dt><dd>The item's path, file contents, the planned action, safe or keep items, the journal or process lists.</dd></div>
             <div><dt>The key</dt><dd>Kept in Windows Credential Manager, never in the settings file, the journal or the scan.</dd></div>
             <div><dt>Advice only</dt><dd>The answer is shown next to each item and kept in memory until the next scan. It never changes a verdict, never selects an item and never reaches the background loop, the CLI or the MCP server.</dd></div>
           </dl>
@@ -181,7 +184,7 @@
           <ol class="steps">
             <li><span><strong>Turn off "Start with Windows"</strong> in the app's Settings. This removes the registry value. By hand: delete the value <code>Sweep</code> under <code>HKCU\Software\Microsoft\Windows\CurrentVersion\Run</code>.</span></li>
             <li><span><strong>Quit the app</strong> from its tray menu, and stop <code>sweep daemon</code> if you run it.</span></li>
-            <li><span><strong>Unregister the MCP server and the session hook</strong> in your agent's settings, if you registered them.</span></li>
+            <li><span><strong>Unregister the MCP server and the session hooks</strong> in your agent's settings, if you registered them.</span></li>
             <li><span><strong>Restore what you still want</strong> from the quarantine with <code>sweep undo &lt;run-id&gt;</code>. <code>sweep history</code> lists the run ids.</span></li>
             <li><span><strong>Delete the state directory</strong>, <code>%LOCALAPPDATA%\sweep</code>. This permanently deletes the quarantine with it.</span></li>
             <li><span><strong>If you used the desktop app</strong>, also delete the <code>dev.sweep.app</code> folder under <code>%LOCALAPPDATA%</code>, and if you saved an API key, remove it in Settings first or delete the <code>sweep</code> entry in Windows Credential Manager.</span></li>

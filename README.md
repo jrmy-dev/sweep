@@ -49,7 +49,7 @@ A linked git worktree goes through these gates in order. A gate that cannot run 
 | 5 | Uncommitted or untracked files exist | `keep` |
 | 6 | Commits exist on no remote and on no other local branch, unless the branch was squash-merged into the default branch (see below) | `keep` |
 | 7 | Ignored files a build cannot recreate (for example `.env`, a local database) | `review`, manual only |
-| 8 | Session registry or process working directories could not be read | `review` |
+| 8 | Session registry or process working directories could not be read | `review`, manual only |
 | 9 | Not inside an agent-managed worktree folder (Claude Code, Codex, Cursor, opencode, or a `<repo>.worktrees` folder next to the repository) | `review` |
 | 10 | Active within `worktree_min_age_days` | `review` |
 |   | All ten pass | `safe` |
@@ -60,7 +60,9 @@ A squash-merge PR leaves the branch's own commits on no other ref, so gate 6 als
 
 Gate 7 is stricter than an ordinary review. `git worktree remove` deletes ignored files, and they have no other copy and no undo, so sweep never removes such a worktree itself, approved or not. The same applies when git status could not be read. The candidate lists the files and the command to run by hand once you have saved what you need.
 
-Ignored directories that a build or install recreates (`node_modules`, `target`, `dist`, `build`, `.venv` and similar, at the top level of the worktree) do not count against gate 7. Deeper in the tree, as in a monorepo package, such a directory only counts when the folder holding it has the project file that explains it (`package.json` for `node_modules`, `Cargo.toml` for `target`, ...); `dist` and `coverage` there always count. Any `__pycache__` folder is recreated, at any depth. An ignored file or folder that the main worktree holds at the same path with identical content (a copied `.env` or `.claude/settings.local.json`, for example) does not count either: removing the worktree loses nothing. Files over 64 MiB and links are never compared, so they still count.
+Gate 8, and any git state that cannot be read (the worktree's git directory, or the comparison of its commits with other branches), is also a `review` with no action to approve: the candidate says to scan again once the check can run, or gives the command to run by hand. Every gate runs again right before a removal, and an approval covers only gates 9 and 10, the reviews you could see and accept: if the recheck lands anywhere else, the worktree is kept, approved or not.
+
+Ignored directories that a build or install recreates (`node_modules`, `target`, `dist`, `build`, `.venv` and similar, at the top level of the worktree) do not count against gate 7. Deeper in the tree, as in a monorepo package, such a directory only counts when the folder holding it has the project file that explains it (`package.json` for `node_modules`, `Cargo.toml` for `target`, ...); `dist` and `coverage` there always count. Any `__pycache__` folder is recreated, at any depth. An ignored file or folder that the main worktree holds at the same path with identical content (a copied `.env` or `.claude/settings.local.json`, for example) does not count either: removing the worktree loses nothing. Files over 64 MiB, and files or folders that are themselves links, are never compared, so they still count.
 
 ### Build output gates
 
@@ -73,7 +75,7 @@ Git-ignored build and dependency folders (`node_modules`, `.next`, `.turbo`, `ta
 | 3 | Nothing inside it was modified in the last 24 hours, since a build may be running |
 | 4 | Git reports it as ignored; a folder holding a file added with `git add -f` is not |
 | 5 | The repository had no commit and no change to its `HEAD` or index for 30 days |
-| 6 | No live Claude Code session runs in the repository or in a folder containing it, and no running process has its working directory inside it |
+| 6 | No live Claude Code session runs in the repository, and no running process has its working directory inside it; a session opened in a folder above the repository does not count |
 
 Gates 1, 2 and 4 to 6 decide whether the folder is listed at all. All six run immediately before the move, and only a clean pass lets it happen: a gate that trips, or that cannot run (git fails, the session registry or the process list cannot be read), leaves the folder in place and journals the reason.
 
@@ -143,13 +145,13 @@ The desktop app shows the same scan, the journal, the quarantine and the setting
 - **Start with Windows.** A switch in Settings adds a per-user value named `Sweep` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. At sign-in the app then starts with `--background`: in the tray, with no window. Turning the switch off removes the value. No elevation is needed.
 - **Quarantine.** The Quarantine screen lists every run with what it holds and when it expires. Restore puts a run back; Delete now permanently deletes it and frees its space at once, after a second click on the same button.
 - **Low disk space.** There is no pop-up notification. When free space on the volume holding your user profile is under `alert_free_gb`, the tray tooltip says so and the free-space figure in the app sidebar is highlighted.
-- **Languages.** The interface ships in English, French, Spanish, German, Portuguese, Italian, Japanese and Simplified Chinese. The language is picked from the system's preferred languages at launch and can be changed in Settings. Verdict reasons and hints come from the engine and are in English.
+- **Languages.** The interface ships in English, French, Spanish, German, Portuguese, Italian, Japanese and Simplified Chinese. The language is picked from the system's preferred languages at launch and can be changed in Settings. Verdict reasons, manual hints and the reasons in the process list show in the app's language. The command line, the journal (including the result details on the History screen) and the MCP tools stay in English, and a scan saved by an older version of sweep shows its reasons in English until the next scan.
 
 ## Agent integration
 
 Each piece is optional and inactive until you register it. `sweep install` prints the exact lines for your install path and changes nothing itself.
 
-**MCP server.** `sweep mcp` speaks MCP over stdio and exposes four tools, all read-only. An agent can look; only a person or the background loop can clean.
+**MCP server.** `sweep mcp` speaks MCP over stdio and exposes four tools, all read-only. An agent can look; only a person, the background loop or the opt-in session end hook below can clean.
 
 | Tool | Returns |
 | --- | --- |
@@ -220,7 +222,7 @@ Cache locations follow the tools' own overrides where they exist (`UV_CACHE_DIR`
 ## Safety model
 
 - **No direct deletion of your files.** An item is reclaimed in one of three ways: the owning tool's own cleaner (for example `uv cache prune`), `git worktree remove` without `--force`, or a move into the quarantine. Many candidates have no action at all, only a hint telling you how to do it yourself.
-- **Quarantine is reversible, until it is purged.** Quarantined items stay on disk and can be restored with `sweep undo <run-id>` for `quarantine_days`. The background loop purges runs past that age whether or not `auto_clean` is on. Purging is the only permanent deletion sweep performs on your files. You can purge one run earlier yourself, with `sweep purge --run <run-id>` or Delete now in the app.
+- **Quarantine is reversible, until it is purged.** Quarantined items stay on disk and can be restored with `sweep undo <run-id>` for `quarantine_days`. A run whose purge failed or was interrupted is the exception: part of an item may already be gone, so it stays in quarantine and is no longer restored. The background loop purges runs past that age whether or not `auto_clean` is on. Purging is the only permanent deletion sweep performs on your files. You can purge one run earlier yourself, with `sweep purge --run <run-id>` or Delete now in the app.
 - **Early release needs automatic cleaning.** Only with `auto_clean` on, if free space on the quarantine's volume drops under `force_free_gb`, the background loop purges the oldest runs early, one at a time and only until the threshold is met. Runs younger than one hour are never purged this way.
 - **Not everything can be undone.** A tool cleaner's work is not restorable (the cache refills on demand). A removed worktree is not restorable either: its branch is left in place, and the branch and commit are recorded in the journal so it can be recreated.
 - **Everything is journaled, before and after.** Each action is appended to the journal and synced to disk as an intent before the disk is touched, then again with its result. Skips and failures are recorded with their reason.

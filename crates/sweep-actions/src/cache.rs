@@ -36,7 +36,7 @@ pub fn save(state: &State, report: &ScanReport) -> io::Result<()> {
 /// Saves `report` as it stands after a run acted on its candidates. Only what was acted on
 /// changed, so those rows are measured again instead of walking the whole disk a second time.
 pub fn save_after_run(state: &State, report: &mut ScanReport, entries: &[Entry]) -> io::Result<()> {
-    let acted: Vec<&str> = entries.iter().filter(|e| e.outcome == Outcome::Done).map(|e| e.label.as_str()).collect();
+    let acted: Vec<(&str, u64)> = entries.iter().filter(|e| e.outcome == Outcome::Done).map(|e| (e.label.as_str(), e.bytes)).collect();
     after_clean(&mut report.candidates, &acted, size::dir_size);
     save(state, report)
 }
@@ -51,12 +51,13 @@ pub fn record_run(state: &State, entries: &[Entry]) -> io::Result<()> {
     save_after_run(state, &mut report, entries)
 }
 
-/// Brings a report up to date with a run, given the labels it acted on. By label rather than
-/// by path: Docker's rows share the one disk they all work in.
-pub fn after_clean(candidates: &mut Vec<Candidate>, acted: &[&str], measure: impl Fn(&Path) -> u64) {
+/// Brings a report up to date with a run, given the label and bytes of each item it acted on. By
+/// label rather than by path: Docker's rows share the one disk they all work in.
+pub fn after_clean(candidates: &mut Vec<Candidate>, acted: &[(&str, u64)], measure: impl Fn(&Path) -> u64) {
+    let was_acted = |label: &str| acted.iter().any(|(l, _)| *l == label);
     let mut pruned = Vec::new();
     candidates.retain_mut(|c| {
-        if !acted.contains(&c.label.as_str()) {
+        if !was_acted(&c.label) {
             return true;
         }
         match c.action {
@@ -70,6 +71,12 @@ pub fn after_clean(candidates: &mut Vec<Candidate>, acted: &[&str], measure: imp
                 c.bytes = measure(&c.path);
                 c.bytes > 0
             }
+            // Children over the budget or that failed to move are still there, still stale.
+            Action::QuarantineStaleChildren { .. } => {
+                let moved: u64 = acted.iter().filter(|(l, _)| *l == c.label).map(|(_, bytes)| bytes).sum();
+                c.bytes = c.bytes.saturating_sub(moved);
+                c.bytes > 0
+            }
             // Quarantined items and removed worktrees are gone from their original place.
             _ => false,
         }
@@ -77,7 +84,7 @@ pub fn after_clean(candidates: &mut Vec<Candidate>, acted: &[&str], measure: imp
     // What a prune freed inside a disk is now for compacting that disk to hand back, unless
     // this very run compacted it: it was measured after the fact above.
     for (path, bytes) in pruned {
-        let waiting = |c: &&mut Candidate| c.path == path && c.action == Action::CompactDisk && !acted.contains(&c.label.as_str());
+        let waiting = |c: &&mut Candidate| c.path == path && c.action == Action::CompactDisk && !was_acted(&c.label);
         if let Some(disk) = candidates.iter_mut().find(waiting) {
             disk.bytes += bytes;
         }
@@ -109,17 +116,29 @@ mod tests {
             cleaner("uv cache", Kind::ToolCache, "uv", 50),
             cleaner("npm cache", Kind::ToolCache, "npm", 40),
             candidate("target (repo)", Kind::BuildArtifacts, "repo/target", 1, Action::QuarantinePath),
+            candidate("Temp files", Kind::Temp, "temp", 80, Action::QuarantineStaleChildren { min_age_secs: 0 }),
+            candidate("Other temp", Kind::Temp, "other", 30, Action::QuarantineStaleChildren { min_age_secs: 0 }),
         ];
         let left = |path: &Path| if path.ends_with("uv") { 20 } else { 0 };
-        after_clean(&mut found, &["Docker unused images", "uv cache", "npm cache", "target (repo)"], left);
+        let acted = [
+            ("Docker unused images", 0),
+            ("uv cache", 0),
+            ("npm cache", 0),
+            ("target (repo)", 1),
+            ("Temp files", 30),
+            ("Temp files", 20),
+            ("Other temp", 30),
+        ];
+        after_clean(&mut found, &acted, left);
         let rows: Vec<(&str, u64)> = found.iter().map(|c| (c.label.as_str(), c.bytes)).collect();
         // The pruned images became space to compact; the row beside them on the same disk stays.
-        assert_eq!(rows, [("Docker build cache", 100), ("Docker data disk", 900), ("uv cache", 20)]);
+        // Stale children that did not move are still listed; a row whose children all moved is not.
+        assert_eq!(rows, [("Docker build cache", 100), ("Docker data disk", 900), ("uv cache", 20), ("Temp files", 30)]);
 
         // Pruned and compacted in one run: the disk is measured again, and nothing is added to it.
-        after_clean(&mut found, &["Docker build cache", "Docker data disk"], |_| 250);
+        after_clean(&mut found, &[("Docker build cache", 0), ("Docker data disk", 0)], |_| 250);
         let rows: Vec<(&str, u64)> = found.iter().map(|c| (c.label.as_str(), c.bytes)).collect();
-        assert_eq!(rows, [("Docker data disk", 250), ("uv cache", 20)]);
+        assert_eq!(rows, [("Docker data disk", 250), ("uv cache", 20), ("Temp files", 30)]);
     }
 
     #[test]
@@ -128,7 +147,8 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         let state = State { root: root.clone() };
         let worktree = |label: &str| candidate(label, Kind::Worktree, label, 10, Action::GitWorktreeRemove { repo: "repo".into() });
-        let report = ScanReport { candidates: vec![worktree("gone"), worktree("kept")], elapsed_ms: 1, scanned_at_ms: 1 };
+        let temp = candidate("Temp files", Kind::Temp, "temp", 50, Action::QuarantineStaleChildren { min_age_secs: 0 });
+        let report = ScanReport { candidates: vec![worktree("gone"), worktree("kept"), temp], elapsed_ms: 1, scanned_at_ms: 1 };
 
         let entry = |label: &str, outcome| Entry {
             at_ms: 1,
@@ -142,15 +162,19 @@ mod tests {
             quarantined_at: None,
             note: None,
         };
-        let skipped = Outcome::Skipped { reason: "in use".into() };
+        let skipped = Outcome::Skipped { reason: "in use".into(), reason_text: None };
         // No report saved yet: nothing to bring up to date, and nothing is written.
         record_run(&state, &[entry("gone", Outcome::Done)]).unwrap();
         assert!(load(&state).is_none());
 
         save(&state, &report).unwrap();
-        record_run(&state, &[entry("gone", Outcome::Done), entry("kept", skipped)]).unwrap();
-        let labels: Vec<String> = load(&state).unwrap().candidates.into_iter().map(|c| c.label).collect();
-        assert_eq!(labels, ["kept"]);
+        // Two of the stale children moved, 10 bytes each; the one over the budget is still there.
+        let over_budget = Outcome::Skipped { reason: "over budget".into(), reason_text: None };
+        let temp = |outcome| entry("Temp files", outcome);
+        let entries = [entry("gone", Outcome::Done), entry("kept", skipped), temp(Outcome::Done), temp(Outcome::Done), temp(over_budget)];
+        record_run(&state, &entries).unwrap();
+        let rows: Vec<(String, u64)> = load(&state).unwrap().candidates.into_iter().map(|c| (c.label, c.bytes)).collect();
+        assert_eq!(rows, [("kept".to_owned(), 10), ("Temp files".to_owned(), 30)]);
         fs::remove_dir_all(root).unwrap();
     }
 }

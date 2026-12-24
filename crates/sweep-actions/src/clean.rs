@@ -6,6 +6,7 @@ use std::time::Duration;
 use sweep_core::rules::git::git_command;
 use sweep_core::rules::{builds, worktrees};
 use sweep_core::size::dir_size;
+use sweep_core::candidate::Text;
 use sweep_core::{Action, Candidate, ScanConfig, Verdict};
 
 use crate::journal::{self, Entry, Outcome, Trigger};
@@ -79,7 +80,8 @@ pub(crate) fn apply_locked(
         if candidate.verdict == Verdict::Safe || approved {
             execute(&mut run, config, candidate, approved)?;
         } else {
-            run.skip(candidate, format!("verdict is not safe: {}", candidate.reason))?;
+            let text = journal::wrapping("journal.not_safe", &candidate.reason, candidate.reason_text.as_ref());
+            run.skip(candidate, format!("verdict is not safe: {}", candidate.reason), text)?;
         }
     }
     Ok((run.id, run.entries))
@@ -121,7 +123,7 @@ impl<'a> Run<'a> {
         entry.at_ms = now_millis();
         let repeated = self.trigger != Trigger::Manual
             && matches!(entry.outcome, Outcome::Skipped { .. } | Outcome::Failed { .. })
-            && self.recent.iter().any(|e| e.path == entry.path && e.action == entry.action && e.outcome == entry.outcome);
+            && self.recent.iter().any(|e| e.path == entry.path && e.action == entry.action && e.outcome.same_result(&entry.outcome));
         if !repeated {
             journal::append(self.state, &entry)?;
         }
@@ -139,8 +141,8 @@ impl<'a> Run<'a> {
         Self { state, id: "1".into(), trigger, recent: Vec::new(), entries: Vec::new(), budget: 0, tool_path: None }
     }
 
-    pub(crate) fn skip(&mut self, candidate: &Candidate, reason: String) -> io::Result<()> {
-        let entry = self.entry(candidate, candidate.path.clone(), 0, Outcome::Skipped { reason });
+    pub(crate) fn skip(&mut self, candidate: &Candidate, reason: String, text: impl Into<Option<Text>>) -> io::Result<()> {
+        let entry = self.entry(candidate, candidate.path.clone(), 0, Outcome::Skipped { reason, reason_text: text.into() });
         self.record(entry)
     }
 
@@ -164,12 +166,16 @@ fn execute(run: &mut Run, config: &ScanConfig, candidate: &Candidate, approved: 
         Action::GitWorktreeRemove { repo } => remove_worktree(run, config, candidate, repo, approved),
         // Never on a verdict alone: a person decides for each directory.
         Action::QuarantinePath if approved => quarantine_path(run, config, candidate),
-        Action::QuarantinePath => run.skip(candidate, "needs an explicit approval".into()),
+        Action::QuarantinePath => run.skip(candidate, "needs an explicit approval".into(), Text::new("journal.needs_approval")),
         // It stops Docker and raises an administrator prompt: only for a person who asked for
         // it by name and is there to answer, never from a background pass.
         Action::CompactDisk if approved && run.trigger == Trigger::Manual => compact::run(run, config, candidate),
-        Action::CompactDisk => run.skip(candidate, "needs an explicit approval, from a run started by hand".into()),
-        Action::Manual { hint } => run.skip(candidate, hint.clone()),
+        Action::CompactDisk => run.skip(
+            candidate,
+            "needs an explicit approval, from a run started by hand".into(),
+            Text::new("journal.needs_manual_approval"),
+        ),
+        Action::Manual { hint } => run.skip(candidate, hint.clone(), candidate.hint_text.clone()),
     }
 }
 
@@ -178,10 +184,10 @@ fn run_cleaner(run: &mut Run, candidate: &Candidate, program: &str, args: &[Stri
     // By label as well: Docker's cleaners share one path, the data disk they all work in.
     let ran = |e: &Entry| e.label == candidate.label && matches!(e.outcome, Outcome::Pending | Outcome::Done | Outcome::Failed { .. });
     if run.recently(&candidate.path, ran) {
-        return run.skip(candidate, "this cleaner already ran in the last 24 h".into());
+        return run.skip(candidate, "this cleaner already ran in the last 24 h".into(), Text::new("journal.ran_recently"));
     }
     let Some(executable) = run.resolve(program) else {
-        return run.skip(candidate, format!("{program} was not found on PATH"));
+        return run.skip(candidate, format!("{program} was not found on PATH"), Text::new("journal.not_on_path").with("tool", program));
     };
     // The budget does not gate a cleaner: a prune is all or nothing and frees only what nothing
     // references, so comparing the whole cache with the cap would leave a large one growing forever.
@@ -191,8 +197,8 @@ fn run_cleaner(run: &mut Run, candidate: &Candidate, program: &str, args: &[Stri
     let running = if tool::locks_its_cache(program) { Some(false) } else { tool::is_running(program) };
     match running {
         Some(false) => {}
-        Some(true) => return run.skip(candidate, format!("{program} is running")),
-        None => return run.skip(candidate, "could not read the process table".into()),
+        Some(true) => return run.skip(candidate, format!("{program} is running"), Text::new("journal.tool_running").with("tool", program)),
+        None => return run.skip(candidate, "could not read the process table".into(), Text::new("journal.no_process_table")),
     }
     let mut entry = run.entry(candidate, candidate.path.clone(), 0, Outcome::Pending);
     journal::append(run.state, &entry)?;
@@ -202,7 +208,7 @@ fn run_cleaner(run: &mut Run, candidate: &Candidate, program: &str, args: &[Stri
             entry.note = Some(said).filter(|said| !said.is_empty()).map(|said| format!("{program}: {said}"));
             Outcome::Done
         }
-        Err(error) => Outcome::Failed { error },
+        Err(failure) => Outcome::Failed { error: failure.error, error_text: failure.text },
     };
     // Measured rather than trusted: a prune frees only what nothing references, and what Docker
     // frees stays inside its virtual disk.
@@ -219,16 +225,17 @@ fn remove_worktree(run: &mut Run, config: &ScanConfig, candidate: &Candidate, re
     // Everything slow happens before the recheck, so that the removal follows it at once.
     let bytes = dir_size(&candidate.path);
     if bytes > run.budget {
-        return run.skip(candidate, OVER_BUDGET.into());
+        return run.skip(candidate, OVER_BUDGET.into(), Text::new("journal.over_budget"));
     }
     // The checkout cannot be restored, only recreated, and that needs the branch and commit.
     let Some(head) = worktrees::describe_head(&candidate.path) else {
-        return run.skip(candidate, "could not read the branch and commit to journal".into());
+        return run.skip(candidate, "could not read the branch and commit to journal".into(), Text::new("journal.no_head"));
     };
-    let (verdict, reason) = worktrees::recheck(repo, &candidate.path, config);
+    let (verdict, reason, reason_text) = worktrees::recheck(repo, &candidate.path, config);
     // An approval covers what the user saw: `review`. A worktree that turned `keep` since is spared.
     if verdict != Verdict::Safe && !(approved && verdict == Verdict::Review) {
-        return run.skip(candidate, format!("no longer safe: {reason}"));
+        let text = journal::wrapping("journal.no_longer_safe", &reason, Some(&reason_text));
+        return run.skip(candidate, format!("no longer safe: {reason}"), text);
     }
     let mut entry = run.entry(candidate, candidate.path.clone(), bytes, Outcome::Pending);
     entry.note = Some(head);
@@ -238,8 +245,8 @@ fn remove_worktree(run: &mut Run, config: &ScanConfig, candidate: &Candidate, re
     let out = git_command(repo).args(["worktree", "remove"]).arg(&candidate.path).output();
     entry.outcome = match out {
         Ok(out) if out.status.success() => Outcome::Done,
-        Ok(out) => Outcome::Failed { error: String::from_utf8_lossy(&out.stderr).trim().to_owned() },
-        Err(e) => Outcome::Failed { error: e.to_string() },
+        Ok(out) => Outcome::Failed { error: String::from_utf8_lossy(&out.stderr).trim().to_owned(), error_text: None },
+        Err(e) => Outcome::failed(&e),
     };
     if entry.outcome == Outcome::Done {
         run.budget = run.budget.saturating_sub(entry.bytes);
@@ -254,12 +261,13 @@ fn quarantine_path(run: &mut Run, config: &ScanConfig, candidate: &Candidate) ->
     // Everything slow happens before the recheck, so that the move follows it at once.
     let bytes = dir_size(&candidate.path);
     if bytes > run.budget {
-        return run.skip(candidate, OVER_BUDGET.into());
+        return run.skip(candidate, OVER_BUDGET.into(), Text::new("journal.over_budget"));
     }
     // Only `safe` passes: `review` here means a gate could not run, which no approval covers.
     let (verdict, reason) = builds::recheck(&candidate.path, config);
     if verdict != Verdict::Safe {
-        return run.skip(candidate, format!("no longer eligible: {reason}"));
+        let text = journal::wrapping("journal.no_longer_eligible", &reason, None);
+        return run.skip(candidate, format!("no longer eligible: {reason}"), text);
     }
     // The recheck only passes names from a fixed ASCII list, so the conversion loses nothing.
     let name = candidate.path.file_name().unwrap_or_default().to_string_lossy();
@@ -423,10 +431,15 @@ mod tests {
 
         let mut lock = state.lock().unwrap();
         let error = apply(&state, &config(), &[&c], Trigger::Manual, &[]).unwrap_err();
-        assert!(error.to_string().contains("another sweep instance is running"), "{error}");
+        let lock_file = state.root.join("sweep.lock");
+        let message = format!("another sweep instance is running (lock held on {}); try again when it is done", lock_file.display());
+        assert_eq!(error.to_string(), message);
+        // Recognised by its type, not its words, and through `?` from every entry point.
+        assert!(crate::is_locked(&error) && error.kind() == io::ErrorKind::WouldBlock);
+        assert!(!crate::is_locked(&io::Error::new(io::ErrorKind::WouldBlock, message)));
         assert!(state.lock().is_err());
-        assert!(quarantine::restore(&state, "1").is_err());
-        assert!(quarantine::purge(&state, Duration::ZERO, Trigger::Manual).is_err());
+        assert!(quarantine::restore(&state, "1").is_err_and(|e| crate::is_locked(&e)));
+        assert!(quarantine::purge(&state, Duration::ZERO, Trigger::Manual).is_err_and(|e| crate::is_locked(&e)));
         assert!(target.join("keep.txt").exists());
         assert!(journal::read_all(&state).unwrap().is_empty());
 
@@ -520,21 +533,21 @@ mod tests {
         let c = Candidate { kind: Kind::ToolCache, action, ..candidate(cache.clone(), Verdict::Safe) };
 
         let (_, entries) = apply(&state, &config(), &[&c], Trigger::Daemon, &[]).unwrap();
-        assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason } if reason.contains("not found on PATH")));
+        assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason, .. } if reason.contains("not found on PATH")));
         apply(&state, &config(), &[&c], Trigger::Daemon, &[]).unwrap();
         assert_eq!(journal::read_all(&state).unwrap().len(), 1);
 
         let run = Run { state: &state, id: "1".into(), trigger: Trigger::Daemon, recent: Vec::new(), entries: Vec::new(), budget: 0, tool_path: None };
         journal::append(&state, &run.entry(&c, cache.clone(), 0, Outcome::Done)).unwrap();
         let (_, entries) = apply(&state, &config(), &[&c], Trigger::Daemon, &[]).unwrap();
-        assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason } if reason.contains("24 h")));
+        assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason, .. } if reason.contains("24 h")));
 
         // A move that failed in the last 24 h is neither retried nor journaled again.
         let target = root.join("target");
         fs::create_dir_all(&target).unwrap();
         fs::write(target.join("locked.txt"), b"x").unwrap();
         let t = candidate(target.clone(), Verdict::Safe);
-        journal::append(&state, &run.entry(&t, target.join("locked.txt"), 0, Outcome::Failed { error: "in use".into() })).unwrap();
+        journal::append(&state, &run.entry(&t, target.join("locked.txt"), 0, Outcome::Failed { error: "in use".into(), error_text: None })).unwrap();
         let before = journal::read_all(&state).unwrap().len();
         let (_, entries) = apply(&state, &config(), &[&t], Trigger::Daemon, &[]).unwrap();
         assert!(entries.is_empty());
@@ -561,7 +574,7 @@ mod tests {
 
         let c = candidate(target.clone(), Verdict::Safe);
         let (_, entries) = apply(&state, &config(), &[&c], Trigger::Manual, &[]).unwrap();
-        assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason } if reason.contains("Unicode")));
+        assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason, .. } if reason.contains("Unicode")));
         assert!(odd.exists());
         assert_eq!(journal::read_all(&state).unwrap().len(), 1);
         fs::remove_dir_all(&root).unwrap();
@@ -579,7 +592,7 @@ mod tests {
         let c = candidate(target.clone(), Verdict::Safe);
         let mut lock = state.lock().unwrap();
         let (_, entries) = apply_locked(&mut lock, &state, &config(), &[&c], Trigger::Daemon, &[], 100).unwrap();
-        let skipped = |e: &&Entry| matches!(&e.outcome, Outcome::Skipped { reason } if reason == OVER_BUDGET);
+        let skipped = |e: &&Entry| matches!(&e.outcome, Outcome::Skipped { reason, .. } if reason == OVER_BUDGET);
         assert_eq!(entries.iter().filter(|e| e.outcome == Outcome::Done).count(), 2);
         assert_eq!(entries.iter().filter(skipped).count(), 1);
         assert_eq!(fs::read_dir(&target).unwrap().count(), 1);
@@ -622,7 +635,7 @@ mod tests {
             }
         };
         let run = |c: &Candidate, approve: &[String]| apply(&state, &config, &[c], Trigger::Manual, approve).unwrap().1.remove(0);
-        let skipped_for = |entry: &Entry, text: &str| matches!(&entry.outcome, Outcome::Skipped { reason } if reason.contains(text));
+        let skipped_for = |entry: &Entry, text: &str| matches!(&entry.outcome, Outcome::Skipped { reason, .. } if reason.contains(text));
 
         // Safe at scan time, dirty by the time it is applied.
         let agent = add(repo.join(".claude/worktrees/agent"), "agent", Verdict::Safe);
@@ -650,10 +663,51 @@ mod tests {
         assert!(feature.path.join(".env").exists());
 
         fs::remove_file(feature.path.join(".env")).unwrap();
+        // `~/.claude` without a session registry: the session gate cannot run, and an approval
+        // given for "not in an agent-managed folder" does not cover that.
+        fs::create_dir_all(config.home.join(".claude")).unwrap();
+        let entry = run(&feature, &approve(&feature.label));
+        assert!(skipped_for(&entry, "no longer safe: Could not read the Claude Code session registry"), "{:?}", entry.outcome);
+        assert!(feature.path.exists());
+        let journal = journal::read_all(&state).unwrap();
+        assert!(!journal.iter().any(|e| e.path == feature.path && e.outcome == Outcome::Pending));
+        fs::remove_dir_all(config.home.join(".claude")).unwrap();
+
         let entry = run(&feature, &approve("WORKTREE FEATURE (REPO)"));
         assert_eq!(entry.outcome, Outcome::Done);
         assert!(entry.note.unwrap().starts_with("branch feature at "));
         assert!(!feature.path.exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_worktree_whose_head_cannot_be_read_is_not_removed() {
+        let root = scratch("worktree-head");
+        let state = State { root: root.join("state") };
+        let repo = root.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        fs::write(repo.join("README"), "x").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+        let path = root.join("broken");
+        git(&repo, &["worktree", "add", "-q", "-b", "broken", &path.to_string_lossy()]);
+        // Without its gitdir, nothing records which branch and commit would recreate it.
+        fs::write(path.join(".git"), format!("gitdir: {}\n", root.join("nowhere").display())).unwrap();
+        let c = Candidate {
+            kind: Kind::Worktree,
+            label: "Worktree broken (repo)".into(),
+            action: Action::GitWorktreeRemove { repo: repo.clone() },
+            ..candidate(path.clone(), Verdict::Review)
+        };
+        // An empty home has no session registry, so the developer's own sessions cannot interfere.
+        let config = ScanConfig { home: root.join("home"), worktree_min_age: Duration::ZERO, ..config() };
+
+        let (_, entries) = apply(&state, &config, &[&c], Trigger::Manual, &approve(&c.label)).unwrap();
+        let no_head = Some(Text::new("journal.no_head"));
+        assert_eq!(entries[0].outcome, Outcome::Skipped { reason: "could not read the branch and commit to journal".into(), reason_text: no_head });
+        assert!(path.join("README").exists());
+        assert!(journal::read_all(&state).unwrap().iter().all(|e| e.outcome != Outcome::Pending));
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -724,7 +778,7 @@ mod tests {
         for approve in [Vec::new(), approve("node_modules")] {
             assert!(plan(std::slice::from_ref(&c), &approve).is_empty());
             let (_, entries) = apply(&state, &config, &[&c], Trigger::Manual, &approve).unwrap();
-            assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason } if reason.starts_with("verdict is not safe")));
+            assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason, .. } if reason.starts_with("verdict is not safe")));
             assert_eq!(tree(&c.path), before);
         }
         assert!(!state.quarantine_dir().exists());
@@ -778,7 +832,7 @@ mod tests {
 
         let mut lock = state.lock().unwrap();
         let (_, entries) = apply_locked(&mut lock, &state, &config, &[&c], Trigger::Manual, &approved, c.bytes - 1).unwrap();
-        assert_eq!(entries[0].outcome, Outcome::Skipped { reason: OVER_BUDGET.into() });
+        assert_eq!(entries[0].outcome, Outcome::Skipped { reason: OVER_BUDGET.into(), reason_text: Some(Text::new("journal.over_budget")) });
         drop(lock);
 
         // A session opened in the repository after the scan: the approval no longer holds.
@@ -787,17 +841,17 @@ mod tests {
         let session = serde_json::json!({ "pid": std::process::id(), "cwd": root.join("repo") });
         fs::write(sessions.join("1.json"), session.to_string()).unwrap();
         let (_, entries) = apply(&state, &config, &[&c], Trigger::Manual, &approved).unwrap();
-        assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason } if reason.starts_with("no longer eligible: Repository in use")), "{:?}", entries[0]);
+        assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason, .. } if reason.starts_with("no longer eligible: Repository in use")), "{:?}", entries[0]);
         // A registry that cannot be read is a `review`, which is not a pass either.
         fs::write(sessions.join("1.json"), "{").unwrap();
         let (_, entries) = apply(&state, &config, &[&c], Trigger::Manual, &approved).unwrap();
-        assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason } if reason.contains("session registry")), "{:?}", entries[0]);
+        assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason, .. } if reason.contains("session registry")), "{:?}", entries[0]);
         fs::remove_dir_all(config.home.join(".claude")).unwrap();
 
         // Git stopped ignoring it.
         fs::write(root.join("repo/.gitignore"), "").unwrap();
         let (_, entries) = apply(&state, &config, &[&c], Trigger::Manual, &approved).unwrap();
-        assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason } if reason.contains("ignored")), "{:?}", entries[0]);
+        assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason, .. } if reason.contains("ignored")), "{:?}", entries[0]);
 
         assert_eq!(tree(&c.path), before);
         assert!(!state.quarantine_dir().exists());
@@ -840,9 +894,119 @@ mod tests {
         fs::remove_dir_all(root.join("repo")).unwrap();
 
         let restored = quarantine::restore(&state, &run_id).unwrap();
-        assert!(matches!(&restored[0].outcome, Outcome::Failed { error } if error.contains("no longer exists")), "{:?}", restored[0]);
+        assert!(matches!(&restored[0].outcome, Outcome::Failed { error, .. } if error.contains("no longer exists")), "{:?}", restored[0]);
         assert!(held.join("pkg/index.js").exists());
         assert!(!root.join("repo").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn restore_leaves_an_item_whose_original_path_is_taken_again() {
+        let root = scratch("restore-occupied");
+        let state = State { root: root.join("state") };
+        let target = root.join("target");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("a.txt"), b"old").unwrap();
+        let (run_id, entries) = apply(&state, &config(), &[&candidate(target.clone(), Verdict::Safe)], Trigger::Manual, &[]).unwrap();
+        let held = entries[0].quarantined_at.clone().unwrap();
+        fs::write(target.join("a.txt"), b"new").unwrap();
+
+        let restored = quarantine::restore(&state, &run_id).unwrap();
+        assert_eq!(restored.len(), 1);
+        let exists_again = Outcome::Skipped { reason: "original path exists again".into(), reason_text: Some(Text::new("journal.path_exists")) };
+        assert_eq!(restored[0].outcome, exists_again);
+        assert_eq!(fs::read(target.join("a.txt")).unwrap(), b"new");
+        assert_eq!(fs::read(&held).unwrap(), b"old");
+        // Nothing was attempted, so no restore intent precedes the skip.
+        let journal: Vec<(String, Outcome)> =
+            journal::read_all(&state).unwrap().into_iter().filter(|e| e.run_id == run_id).map(|e| (e.action, e.outcome)).collect();
+        let quarantine = |outcome| ("quarantine".to_owned(), outcome);
+        let skipped = ("restore".to_owned(), exists_again);
+        assert_eq!(journal, [quarantine(Outcome::Pending), quarantine(Outcome::Done), skipped]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The intent `delete_run` writes before deleting the run folder.
+    fn purge_entry(state: &State, run_id: &str, outcome: Outcome) -> Entry {
+        Entry {
+            at_ms: now_millis(),
+            run_id: run_id.into(),
+            trigger: Trigger::Daemon,
+            label: "Quarantine run".into(),
+            path: state.quarantine_dir().join(run_id),
+            action: "purge".into(),
+            bytes: 100,
+            outcome,
+            quarantined_at: None,
+            note: None,
+        }
+    }
+
+    #[test]
+    fn restore_leaves_a_run_whose_purge_was_interrupted_in_quarantine() {
+        let root = scratch("restore-purge-crash");
+        let state = State { root: root.join("state") };
+        let target = root.join("target");
+        fs::create_dir_all(target.join("old-dir")).unwrap();
+        fs::write(target.join("old-dir/a.bin"), [0u8; 64]).unwrap();
+        fs::write(target.join("old-dir/b.bin"), [0u8; 36]).unwrap();
+        let (run_id, entries) = apply(&state, &config(), &[&candidate(target.clone(), Verdict::Safe)], Trigger::Manual, &[]).unwrap();
+        let held = entries[0].quarantined_at.clone().unwrap();
+        // The purge died after deleting one file of the item.
+        journal::append(&state, &purge_entry(&state, &run_id, Outcome::Pending)).unwrap();
+        fs::remove_file(held.join("a.bin")).unwrap();
+
+        let interrupted = |e: &Entry| {
+            e.action == "restore"
+                && matches!(&e.outcome, Outcome::Skipped { reason, .. } if reason == "a purge of this run was interrupted, so this item may be incomplete; it stays in quarantine")
+        };
+        let restored = quarantine::restore(&state, &run_id).unwrap();
+        assert_eq!(restored.len(), 1);
+        assert!(interrupted(&restored[0]), "{:?}", restored[0]);
+        assert_eq!(restored[0].quarantined_at.as_ref(), Some(&held));
+        assert!(!target.join("old-dir").exists());
+        assert!(held.join("b.bin").exists());
+
+        // A purge that ended in a failure leaves the run just as uncertain.
+        journal::append(&state, &purge_entry(&state, &run_id, Outcome::Failed { error: "in use".into(), error_text: None })).unwrap();
+        assert!(interrupted(&quarantine::restore(&state, &run_id).unwrap()[0]));
+        assert!(!target.join("old-dir").exists());
+
+        // Every restore was a skip, never preceded by a restore intent.
+        let restores: Vec<Entry> = journal::read_all(&state).unwrap().into_iter().filter(|e| e.action == "restore").collect();
+        assert_eq!(restores.len(), 2);
+        assert!(restores.iter().all(interrupted));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_purge_reports_what_it_freed_and_its_run_is_not_restored() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let root = scratch("restore-purge-failed");
+        let state = State { root: root.join("state") };
+        let target = root.join("target");
+        fs::create_dir_all(target.join("old-dir")).unwrap();
+        fs::write(target.join("old-dir/a.bin"), [0u8; 64]).unwrap();
+        fs::write(target.join("old-dir/z.bin"), [0u8; 36]).unwrap();
+        let (run_id, entries) = apply(&state, &config(), &[&candidate(target.clone(), Verdict::Safe)], Trigger::Manual, &[]).unwrap();
+        let held = entries[0].quarantined_at.clone().unwrap();
+        let run_dir = state.quarantine_dir().join(&run_id);
+        // Opened without sharing, so this file cannot be deleted while the handle lives.
+        let handle = fs::OpenOptions::new().read(true).share_mode(0).open(held.join("z.bin")).unwrap();
+
+        let before = dir_size(&run_dir);
+        let purged = quarantine::purge_run(&state, &run_id, Trigger::Manual).unwrap();
+        assert!(matches!(purged[0].outcome, Outcome::Failed { .. }), "{:?}", purged[0]);
+        assert_eq!(purged[0].bytes, before - dir_size(&run_dir));
+        assert!(purged[0].bytes < before);
+        drop(handle);
+
+        let restored = quarantine::restore(&state, &run_id).unwrap();
+        assert!(matches!(&restored[0].outcome, Outcome::Skipped { reason, .. } if reason.contains("purge of this run was interrupted")));
+        assert!(!target.join("old-dir").exists());
+        assert!(held.join("z.bin").exists());
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -939,7 +1103,8 @@ mod tests {
         wait_until(true);
         let outcome = clean();
         tool::kill_tree(&mut standin);
-        assert_eq!(outcome, Outcome::Skipped { reason: format!("{program} is running") });
+        let running = Some(Text::new("journal.tool_running").with("tool", &program));
+        assert_eq!(outcome, Outcome::Skipped { reason: format!("{program} is running"), reason_text: running });
         assert!(!marker.exists());
 
         // Same candidate once the tool is gone, with a budget of zero: the cap never blocks a cleaner.
@@ -980,7 +1145,7 @@ mod tests {
         assert_eq!((&done.outcome, done.bytes, done.note.as_deref()), (&Outcome::Done, 0, Some(said.as_str())));
         // Same path, another label: its own cooldown.
         assert_eq!(clean(&cache).outcome, Outcome::Done);
-        assert!(matches!(clean(&images).outcome, Outcome::Skipped { reason } if reason.contains("24 h")));
+        assert!(matches!(clean(&images).outcome, Outcome::Skipped { reason, .. } if reason.contains("24 h")));
 
         let journaled = journal::read_all(&state).unwrap();
         let noted: Vec<&str> = journaled.iter().filter(|e| e.outcome == Outcome::Done).map(|e| e.label.as_str()).collect();
@@ -1006,7 +1171,7 @@ mod tests {
             (&c, Trigger::Manual, &[][..], "verdict is not safe"),
         ] {
             let (_, entries) = apply(&state, &config(), &[candidate], trigger, approve).unwrap();
-            assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason: r } if r.contains(reason)), "{:?}", entries[0]);
+            assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason: r, .. } if r.contains(reason)), "{:?}", entries[0]);
         }
         // Listed first, handled last: a prune of the same run must come before the compaction.
         let other = candidate(root.join("other"), Verdict::Review);

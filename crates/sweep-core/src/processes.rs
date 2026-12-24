@@ -71,7 +71,7 @@ pub fn leftovers() -> Option<Vec<Leftover>> {
                 // Windows keeps a dead parent's pid on the child, and pids are recycled:
                 // a "parent" younger than its child is an unrelated process.
                 Some(parent) if parent.start_time() > started => {
-                    ("Launcher exited and its pid was reused", "reason.pid_reused")
+                    ("Launcher exited and its PID was reused", "reason.pid_reused")
                 }
                 Some(_) => return None,
             };

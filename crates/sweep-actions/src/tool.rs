@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
+use sweep_core::candidate::Text;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -109,15 +110,29 @@ fn matches_tool(name: &OsStr, cmd: &[OsString], program: &str) -> bool {
     is_tool(name) || cmd.iter().take(4).any(|arg| is_tool(arg))
 }
 
+/// Why a tool failed: the English the journal keeps and, when the sentence is sweep's own rather
+/// than what the tool or the OS printed, its translatable form.
+#[derive(Debug)]
+pub(crate) struct Failure {
+    pub error: String,
+    pub text: Option<Text>,
+}
+
+impl From<String> for Failure {
+    fn from(error: String) -> Self {
+        Self { error, text: None }
+    }
+}
+
 /// Runs the cleaner to completion or kills it at `timeout`, and returns the last line it printed,
 /// usually its own account of what it removed. `cwd` must be a directory sweep owns.
-pub(crate) fn run(program: &Path, args: &[String], cwd: &Path, timeout: Duration) -> Result<String, String> {
+pub(crate) fn run(program: &Path, args: &[String], cwd: &Path, timeout: Duration) -> Result<String, Failure> {
     let said = output(program, args, cwd, timeout)?;
     Ok(said.lines().rev().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default().chars().take(200).collect())
 }
 
 /// Like `run`, and returns everything the program printed.
-pub(crate) fn output(program: &Path, args: &[String], cwd: &Path, timeout: Duration) -> Result<String, String> {
+pub(crate) fn output(program: &Path, args: &[String], cwd: &Path, timeout: Duration) -> Result<String, Failure> {
     // Files rather than pipes: nobody drains a pipe while we poll, and a full one blocks the child.
     let (said, log) = (cwd.join("cleaner-stdout.log"), cwd.join("cleaner-stderr.log"));
     let stdout = File::create(&said).map_err(|e| e.to_string())?;
@@ -137,16 +152,25 @@ pub(crate) fn output(program: &Path, args: &[String], cwd: &Path, timeout: Durat
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
             Ok(None) => {
                 kill_tree(&mut child);
-                return Err(format!("timed out after {} s and was killed", timeout.as_secs()));
+                let seconds = timeout.as_secs();
+                return Err(Failure {
+                    error: format!("timed out after {seconds} s and was killed"),
+                    text: Some(Text::new("journal.timed_out").with("seconds", seconds)),
+                });
             }
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(e.to_string().into()),
         }
     };
     if status.success() {
         return Ok(String::from_utf8_lossy(&std::fs::read(&said).unwrap_or_default()).into_owned());
     }
     let stderr = String::from_utf8_lossy(&std::fs::read(&log).unwrap_or_default()).trim().chars().take(500).collect::<String>();
-    Err(if stderr.is_empty() { status.to_string() } else { stderr })
+    if !stderr.is_empty() {
+        return Err(stderr.into());
+    }
+    // Written like std writes `status` on Windows, where a crash code reads in hexadecimal.
+    let code = status.code().map(|code| if code < 0 { format!("{:#x}", code as u32) } else { code.to_string() });
+    Err(Failure { error: status.to_string(), text: code.map(|code| Text::new("journal.exit_code").with("code", code)) })
 }
 
 /// Batch shims (`npm.cmd`) run the real tool as a grandchild, which `Child::kill` leaves alive.
@@ -216,6 +240,7 @@ mod tests {
         fs::write(bin.join("standin.cmd"), "@echo off\r\ncd > where.txt\r\necho first\r\necho Removed 3 files\r\necho.\r\nexit /b 0\r\n").unwrap();
         fs::write(bin.join("standin.js"), "").unwrap();
         fs::write(bin.join("failing.cmd"), "@echo boom 1>&2\r\n@exit /b 3\r\n").unwrap();
+        fs::write(bin.join("silent.cmd"), "@exit /b 3\r\n").unwrap();
         fs::write(bin.join("slow.cmd"), "@ping -n 30 127.0.0.1 > nul\r\n").unwrap();
 
         let path = std::env::join_paths([PathBuf::from("."), PathBuf::new(), PathBuf::from("bin"), bin.clone()]).unwrap();
@@ -230,11 +255,16 @@ mod tests {
         let ran_in = fs::read_to_string(cwd.join("where.txt")).unwrap();
         assert!(ran_in.trim().eq_ignore_ascii_case(&cwd.to_string_lossy()), "{ran_in}");
 
-        assert_eq!(run(&bin.join("failing.cmd"), &[], &cwd, TIMEOUT).unwrap_err(), "boom");
+        let failed = run(&bin.join("failing.cmd"), &[], &cwd, TIMEOUT).unwrap_err();
+        // What the tool said is its own words, so there is nothing to translate.
+        assert_eq!((failed.error.as_str(), failed.text), ("boom", None));
+        let silent = run(&bin.join("silent.cmd"), &[], &cwd, TIMEOUT).unwrap_err();
+        assert_eq!((silent.error.as_str(), silent.text), ("exit code: 3", Some(Text::new("journal.exit_code").with("code", 3))));
 
         let started = Instant::now();
         let error = run(&bin.join("slow.cmd"), &[], &cwd, Duration::from_millis(300)).unwrap_err();
-        assert!(error.contains("timed out"), "{error}");
+        assert!(error.error.contains("timed out"), "{error:?}");
+        assert_eq!(error.text.map(|text| text.key).as_deref(), Some("journal.timed_out"));
         assert!(started.elapsed() < Duration::from_secs(10));
         // The timed-out script's `ping` can outlive it and keep `cwd` open for a while.
         let _ = fs::remove_dir_all(&root);

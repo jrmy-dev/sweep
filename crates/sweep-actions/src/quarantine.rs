@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use sweep_core::Candidate;
+use sweep_core::candidate::Text;
 use sweep_core::size::{dir_size, is_reparse_point, is_tree_older, units};
 
 use crate::clean::{OVER_BUDGET, RETRY_AFTER_MS, Run};
@@ -34,7 +35,7 @@ pub fn expiry_ms(created_ms: u64, config: &Config, under_pressure: bool) -> u64 
 pub(crate) fn move_stale_children(run: &mut Run, candidate: &Candidate, min_age: Duration) -> io::Result<()> {
     let now = SystemTime::now();
     if let Err(e) = fs::read_dir(&candidate.path) {
-        let entry = run.entry(candidate, candidate.path.clone(), 0, Outcome::Failed { error: e.to_string() });
+        let entry = run.entry(candidate, candidate.path.clone(), 0, Outcome::failed(&e));
         return run.record(entry);
     }
     // The same entries the scan measured, per-session folders included.
@@ -53,7 +54,7 @@ pub(crate) fn move_stale_children(run: &mut Run, candidate: &Candidate, min_age:
         let Some(name) = original.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
             let reason = "name is not valid Unicode, so the move could not be journaled".into();
             let lossy = PathBuf::from(original.to_string_lossy().into_owned());
-            let entry = run.entry(candidate, lossy, 0, Outcome::Skipped { reason });
+            let entry = run.entry(candidate, lossy, 0, Outcome::Skipped { reason, reason_text: Some(Text::new("journal.name_not_unicode")) });
             run.record(entry)?;
             continue;
         };
@@ -63,7 +64,8 @@ pub(crate) fn move_stale_children(run: &mut Run, candidate: &Candidate, min_age:
             continue;
         }
         if bytes > run.budget {
-            let entry = run.entry(candidate, original, 0, Outcome::Skipped { reason: OVER_BUDGET.into() });
+            let over_budget = Outcome::Skipped { reason: OVER_BUDGET.into(), reason_text: Some(Text::new("journal.over_budget")) };
+            let entry = run.entry(candidate, original, 0, over_budget);
             run.record(entry)?;
             continue;
         }
@@ -88,38 +90,51 @@ pub(crate) fn move_into(run: &mut Run, candidate: &Candidate, original: PathBuf,
             entry.outcome = Outcome::Done;
         }
         Err(e) => {
-            entry = Entry { bytes: 0, quarantined_at: None, outcome: Outcome::Failed { error: e.to_string() }, ..entry };
+            entry = Entry { bytes: 0, quarantined_at: None, outcome: Outcome::failed(&e), ..entry };
         }
     }
     run.record(entry)
 }
 
-/// Puts back everything a run quarantined. Items whose original path is occupied again are left in
-/// quarantine and returned as `Skipped`: only the `Restored` entries were put back.
+/// Puts back everything a run quarantined. Items whose original path is occupied again, and every
+/// item of a run whose purge failed or never finished, are left in quarantine and returned as
+/// `Skipped`: only the `Restored` entries were put back.
 pub fn restore(state: &State, run_id: &str) -> io::Result<Vec<Entry>> {
     let _lock = state.lock()?;
+    let history = journal::read_all(state)?;
+    // A purge that failed or died midway may have deleted part of an item; putting it back would
+    // hand the user a half-deleted tree in its original place as if it were whole.
+    let purge_interrupted = history
+        .iter()
+        .rfind(|e| e.run_id == run_id && e.action == "purge")
+        .is_some_and(|e| matches!(e.outcome, Outcome::Pending | Outcome::Failed { .. }));
     let mut seen = HashSet::new();
     let mut restored = Vec::new();
     // A pending entry counts: the process may have died after the move and before writing the result.
     let moved = |e: &Entry| e.run_id == run_id && matches!(e.outcome, Outcome::Done | Outcome::Pending);
-    for past in journal::read_all(state)?.into_iter().filter(moved) {
+    for past in history.into_iter().filter(moved) {
         let Some(held) = past.quarantined_at.clone() else { continue };
         if !seen.insert(held.clone()) || !held.exists() {
             continue;
         }
         let mut entry = Entry { at_ms: now_millis(), trigger: Trigger::Manual, action: "restore".into(), ..past };
-        if entry.path.exists() {
-            entry.outcome = Outcome::Skipped { reason: "original path exists again".into() };
+        if purge_interrupted {
+            let reason = "a purge of this run was interrupted, so this item may be incomplete; it stays in quarantine".into();
+            entry.outcome = Outcome::Skipped { reason, reason_text: Some(Text::new("journal.purge_interrupted")) };
+        } else if entry.path.exists() {
+            let reason_text = Some(Text::new("journal.path_exists"));
+            entry.outcome = Outcome::Skipped { reason: "original path exists again".into(), reason_text };
         } else if let Some(parent) = entry.path.parent().filter(|parent| !parent.is_dir()) {
             // Not recreated: that would bring back, say, a `node_modules` without its repository.
             let error = format!("the folder it came from no longer exists ({}); the item stays in quarantine", parent.display());
-            entry.outcome = Outcome::Failed { error };
+            let error_text = Some(Text::new("journal.parent_missing").with("path", parent.display()));
+            entry.outcome = Outcome::Failed { error, error_text };
         } else {
             entry.outcome = Outcome::Pending;
             journal::append(state, &entry)?;
             entry.outcome = match fs::rename(&held, &entry.path) {
                 Ok(()) => Outcome::Restored,
-                Err(e) => Outcome::Failed { error: e.to_string() },
+                Err(e) => Outcome::failed(&e),
             };
             entry.at_ms = now_millis();
         }
@@ -217,7 +232,11 @@ fn delete_run(state: &State, created_ms: u64, path: PathBuf, trigger: Trigger) -
     journal::append(state, &entry)?;
     entry.outcome = match fs::remove_dir_all(&entry.path) {
         Ok(()) => Outcome::Purged,
-        Err(e) => Outcome::Failed { error: e.to_string() },
+        Err(e) => {
+            // Some of the run may be gone already: report what was freed, not what was meant to be.
+            entry.bytes = entry.bytes.saturating_sub(dir_size(&entry.path));
+            Outcome::failed(&e)
+        }
     };
     entry.at_ms = now_millis();
     journal::append(state, &entry)?;

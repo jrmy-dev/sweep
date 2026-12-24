@@ -85,7 +85,8 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
             "npm cache",
             "npm",
             npm_cache,
-            true,
+            // The clean empties `_cacache` only; `_npx` and `_logs` are measured but stay.
+            false,
             Verdict::Review,
             "Refilled on next install, but a full wipe can break an install an agent is running",
             run("npm", &["cache", "clean", "--force"]),
@@ -118,13 +119,16 @@ fn rules(c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
             "Regenerable, but the next builds re-download everything",
             "Stop Gradle daemons (`gradle --stop`), then delete the `caches` folder of the Gradle user home",
         ),
-        review(
+        rule(
             Kind::ToolCache,
             "Cargo registry",
             "cargo",
             cargo_home.join("registry"),
+            // Measured with `registry/index`, which the hint leaves in place.
+            false,
+            Verdict::Review,
             "Regenerable, re-downloaded on next build",
-            "Delete `registry/cache` and `registry/src` in the Cargo home",
+            manual("Delete `registry/cache` and `registry/src` in the Cargo home"),
         ),
         rule(
             Kind::ToolCache,
@@ -436,6 +440,15 @@ mod tests {
         }
         for label in ["uv cache", "pnpm store"] {
             assert_eq!(verdict(label), Verdict::Safe, "{label}");
+        }
+    }
+
+    #[test]
+    fn folders_the_action_only_partly_empties_are_not_exact() {
+        let fx = Scratch::new("exact");
+        let rules = rules(&fx.config(), &no_env);
+        for label in ["npm cache", "Cargo registry"] {
+            assert!(!rules.iter().find(|r| r.label == label).unwrap().exact, "{label}");
         }
     }
 

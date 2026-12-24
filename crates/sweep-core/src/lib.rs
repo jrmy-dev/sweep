@@ -34,15 +34,14 @@ impl ScanConfig {
         let local_app_data = dirs::data_local_dir()?;
         let roaming_app_data = dirs::config_dir()?;
         let extra_roots = std::env::var("SWEEP_REPO_ROOTS").unwrap_or_default();
-        let mut repo_roots: Vec<PathBuf> = ["Documents/Github", "source/repos", "code", "dev", "projects"]
-            .iter()
-            .map(|p| home.join(p))
-            .chain(split_roots(&extra_roots))
-            .filter(|p| p.is_dir())
-            .collect();
-        // A root listed twice would report each of its repositories twice.
-        repo_roots.sort();
-        repo_roots.dedup();
+        let repo_roots = distinct_roots(
+            ["Documents/Github", "source/repos", "code", "dev", "projects"]
+                .iter()
+                .map(|p| home.join(p))
+                .chain(split_roots(&extra_roots))
+                .filter(|p| p.is_dir())
+                .collect(),
+        );
         Some(Self {
             home,
             local_app_data,
@@ -59,6 +58,14 @@ impl ScanConfig {
 /// `SWEEP_REPO_ROOTS` is semicolon-separated on every platform, since `:` appears in Windows paths.
 fn split_roots(value: &str) -> impl Iterator<Item = PathBuf> + '_ {
     value.split(';').map(str::trim).filter(|root| !root.is_empty()).map(PathBuf::from)
+}
+
+/// A root listed twice would report each of its repositories twice. Spellings differ for the same
+/// folder: `Github` and `GitHub` on a case-insensitive disk, or `\` and `/` separators.
+fn distinct_roots(mut roots: Vec<PathBuf>) -> Vec<PathBuf> {
+    roots.sort_by_cached_key(|p| rules::git::normalize(p));
+    roots.dedup_by_key(|p| rules::git::normalize(p));
+    roots
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -117,5 +124,23 @@ mod tests {
         let roots: Vec<PathBuf> = split_roots(r"C:\work; D:\src;;").collect();
         assert_eq!(roots, [PathBuf::from(r"C:\work"), PathBuf::from(r"D:\src")]);
         assert_eq!(split_roots("").count(), 0);
+    }
+
+    #[test]
+    fn repo_roots_spelled_differently_are_scanned_once() {
+        let dir = std::env::temp_dir().join(format!("sweep-roots-{}", std::process::id()));
+        // `create_dir` fails on an existing directory, so cleanup can never hit foreign data.
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::create_dir(dir.join("Github")).unwrap();
+        std::fs::create_dir(dir.join("other")).unwrap();
+        let roots = distinct_roots(vec![
+            dir.join("Github"),
+            dir.join("other"),
+            dir.join("GitHub"),
+            PathBuf::from(format!("{}/Github/", dir.display())),
+        ]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        // The first spelling of each folder is the one kept.
+        assert_eq!(roots, [dir.join("Github"), dir.join("other")]);
     }
 }
