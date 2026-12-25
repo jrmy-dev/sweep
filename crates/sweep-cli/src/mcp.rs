@@ -78,10 +78,10 @@ fn call(state: &State, config: &ScanConfig, tool: &str) -> Option<Result<Value, 
                 "scan_age_minutes": now_millis().saturating_sub(r.scanned_at_ms) / 60_000,
             })
         }),
-        "cleanup_candidates" => report().map(|r| json!({ "scanned_at_ms": r.scanned_at_ms, "candidates": r.candidates })),
+        "cleanup_candidates" => report().map(|r| without_session_folders(json!({ "scanned_at_ms": r.scanned_at_ms, "candidates": r.candidates }))),
         "cleanup_history" => journal::read_all(state).map_err(|e| e.to_string()).map(|entries| {
             let recent: Vec<_> = entries.iter().rev().filter(|e| e.outcome != Outcome::Pending).take(50).collect();
-            json!(recent)
+            without_session_folders(json!(recent))
         }),
         // Not the full command line nor the working directory: arguments can hold secrets, and
         // whatever is returned here ends up in an agent's context.
@@ -100,6 +100,58 @@ fn call(state: &State, config: &ScanConfig, tool: &str) -> Option<Result<Value, 
         }),
         _ => return None,
     })
+}
+
+/// A "live session" reason names the session's working directory, in its English text and in
+/// a `cwd` param of its translatable form. Agents get neither: each `cwd` is dropped and its
+/// value blanked out of the reason texts. Paths of candidates and entries are left as they are,
+/// even where a working directory is their prefix.
+fn without_session_folders(mut value: Value) -> Value {
+    const LIVE_SESSION: &str = "A live Claude Code session is running in ";
+    fn take_cwds(value: &mut Value, found: &mut Vec<String>) {
+        match value {
+            Value::Object(map) => {
+                if let Some(Value::String(cwd)) = map.remove("cwd") {
+                    found.push(cwd);
+                }
+                map.values_mut().for_each(|v| take_cwds(v, found));
+            }
+            Value::Array(items) => items.iter_mut().for_each(|v| take_cwds(v, found)),
+            _ => {}
+        }
+    }
+    fn blank(value: &mut Value, cwds: &[String]) {
+        match value {
+            Value::Object(map) => {
+                for (key, v) in map.iter_mut() {
+                    match v {
+                        Value::String(text) if key == "reason" || key == "error" => {
+                            for cwd in cwds {
+                                *text = text.replace(cwd.as_str(), "[working directory]");
+                            }
+                            // Lines and scans saved before reasons had a `cwd` param carry the folder
+                            // in the English alone, where it always ends the sentence.
+                            if let Some(at) = text.find(LIVE_SESSION) {
+                                text.truncate(at + LIVE_SESSION.len());
+                                text.push_str("[working directory]");
+                            }
+                        }
+                        _ => blank(v, cwds),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|v| blank(v, cwds)),
+            _ => {}
+        }
+    }
+    let mut cwds = Vec::new();
+    take_cwds(&mut value, &mut cwds);
+    // Longest first, so a folder is never blanked inside a longer one that also appears.
+    cwds.retain(|cwd| !cwd.is_empty());
+    cwds.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    cwds.dedup();
+    blank(&mut value, &cwds);
+    value
 }
 
 #[cfg(test)]
@@ -150,6 +202,57 @@ mod tests {
         let mut after = Vec::new();
         snapshot(&root, &mut after);
         assert_eq!(before, after);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_live_session_folder_never_reaches_an_agent() {
+        use std::fs;
+
+        let root = std::env::temp_dir().join(format!("sweep-mcp-cwd-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let cwd = "/home/dev/secret-client/api";
+        let path = format!("{cwd}/.claude/worktrees/agent-1");
+        let reason = format!("A live Claude Code session is running in {cwd}");
+        let text = json!({ "key": "reason.live_session", "params": { "cwd": cwd } });
+        let candidate = json!({
+            "kind": "worktree", "label": "Worktree agent-1 (api)", "path": path, "bytes": 1, "exact": true,
+            "verdict": "keep", "reason": reason, "action": { "type": "git_worktree_remove", "repo": cwd }, "reason_text": text,
+        });
+        fs::write(root.join("last-scan.json"), json!({ "candidates": [candidate], "elapsed_ms": 1, "scanned_at_ms": now_millis() }).to_string()).unwrap();
+        let skipped = json!({
+            "at_ms": 1, "run_id": "1", "trigger": "session", "label": "Worktree agent-1 (api)", "path": path,
+            "action": "git_worktree_remove", "bytes": 0, "quarantined_at": null,
+            "outcome": { "status": "skipped", "reason": format!("no longer safe: {reason}"),
+                "reason_text": { "key": "journal.no_longer_safe", "params": { "reason": reason, "reason_key": "reason.live_session", "cwd": cwd } } },
+        });
+        // Written by an older version: no translatable form, so no `cwd` key to go by.
+        let older = json!({
+            "at_ms": 2, "run_id": "2", "trigger": "daemon", "label": "Worktree agent-1 (api)", "path": path,
+            "action": "git_worktree_remove", "bytes": 0, "quarantined_at": null,
+            "outcome": { "status": "skipped", "reason": format!("verdict is not safe: {reason}") },
+        });
+        fs::write(root.join("journal.jsonl"), format!("{skipped}\n{older}\n")).unwrap();
+        let (state, config) = (State { root: root.clone() }, ScanConfig::from_env().unwrap());
+
+        for name in ["cleanup_candidates", "cleanup_history"] {
+            let request = json!({ "id": 1, "method": "tools/call", "params": { "name": name } });
+            let result = handle(&state, &config, &request).unwrap();
+            let body: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            let items = if name == "cleanup_candidates" { &body["candidates"] } else { &body };
+            assert_eq!(items.as_array().unwrap().len(), if name == "cleanup_candidates" { 1 } else { 2 });
+            for item in items.as_array().unwrap() {
+                // The path is the agent's to see; the session's folder in the reason is not.
+                assert_eq!(item["path"], path.as_str(), "{name}");
+                let mut rest = item.clone();
+                rest.as_object_mut().unwrap().remove("path");
+                rest.as_object_mut().unwrap().remove("action");
+                let rest = rest.to_string();
+                assert!(!rest.contains(cwd) && !rest.contains("\"cwd\""), "{name}: {rest}");
+                assert!(rest.contains("running in [working directory]"), "{name}: {rest}");
+            }
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 
