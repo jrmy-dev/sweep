@@ -23,7 +23,7 @@
   "plugins": {
     "updater": {
       "endpoints": ["https://github.com/jrmy-dev/sweep/releases/latest/download/latest.json"],
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDYyNzdBODIwODU4N0I3NUIKUldSYnQ0ZUZJS2gzWW14M3BmK01EUUZCM1RWT2JaaVhJQ0d3TThPcFphcTNYSEszRSt3dzBhcnkK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEY5MTc1NzM5NzNGM0FCMDIKUldRQ3EvTnpPVmNYK2RtR25FZS9DRnBVMzFQMGM1ekhGMGJpRDhreHdFNTdMWkl4MG5Lb2R4NVMK",
       "windows": { "installMode": "passive" }
     }
   }
