@@ -179,7 +179,9 @@ fn matches_tool(name: &OsStr, cmd: &[OsString], program: &str) -> bool {
         let first = text.split_whitespace().next().unwrap_or_default();
         [text.as_ref(), first].into_iter().any(|text| {
             let stem = Path::new(text).file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
-            names.iter().any(|name| stem.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with('-')))
+            // Only the tool's own entry scripts: any other `npm-*` (codegraph's `npm-shim.js`, kept
+            // up by an MCP server all day) would block the cleaner for good.
+            names.iter().any(|name| stem.strip_prefix(name).is_some_and(|rest| ["", "-cli", "-script"].contains(&rest)))
         })
     };
     is_tool(name) || cmd.iter().take(4).any(|arg| is_tool(arg))
@@ -356,6 +358,8 @@ mod tests {
         assert!(matches_tool(OsStr::new("npm install fo"), &cmd(&["npm install foo"]), "npm"));
         assert!(matches_tool(OsStr::new("node"), &cmd(&["npm exec cowsay"]), "npm"));
         assert!(!matches_tool(OsStr::new("node"), &cmd(&["npmrc-tool install"]), "npm"));
+        assert!(!matches_tool(OsStr::new("node"), &cmd(&["node", "/usr/lib/node_modules/@colbymchenry/codegraph/npm-shim.js", "serve"]), "npm"));
+        assert!(matches_tool(OsStr::new("python"), &cmd(&["python", "/venv/bin/pip-script.py", "install"]), "pip"));
         #[cfg(windows)]
         assert!(matches_tool(OsStr::new("node.exe"), &cmd(&["node", r"C:\Program Files\nodejs\node_modules\npm\bin\npm-cli.js"]), "npm"));
     }
