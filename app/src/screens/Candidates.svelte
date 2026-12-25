@@ -56,6 +56,12 @@
   const bounded = $derived(selected.some((c) => !c.exact));
   const quarantines = $derived(selected.some((c) => ['quarantine_stale_children', 'quarantine_path'].includes(c.action.type)));
   const compacts = $derived(selected.some((c) => c.action.type === 'compact_disk'));
+  // Ticked review items that nothing brings back: a tool's cleaner or Git deletes them for good. A safe
+  // one is provably lossless, a quarantine is restorable and a compaction keeps every byte of data.
+  const lasting = $derived(selected.filter((c) => c.verdict === 'review' && !['quarantine_stale_children', 'quarantine_path', 'compact_disk'].includes(c.action.type)));
+  // With any of those ticked, the first press only arms the button, as Quarantine does for a deletion.
+  let armed = $state(false);
+  let armedAt = 0;
   const summary = $derived(
     [
       t('candidates.selected', { count: selected.length }),
@@ -84,6 +90,7 @@
   function toggle(c) {
     // A new selection starts the next run: the last one's result would describe something else.
     clearResult();
+    armed = false;
     const safe = c.verdict === 'safe';
     const next = new Set(safe ? excluded : approved);
     next.has(c.label) ? next.delete(c.label) : next.add(c.label);
@@ -113,6 +120,14 @@
 
   function clean() {
     if (busy !== null || !selected.length) return;
+    if (lasting.length && !armed) {
+      armed = true;
+      armedAt = Date.now();
+      return;
+    }
+    // The second half of a double-click is not a confirmation.
+    if (armed && Date.now() - armedAt < 500) return;
+    armed = false;
     // Exactly what is ticked on screen, split by the verdict it was shown with: the backend
     // rescans, and a row ticked as safe must not count as an approval if it has become review.
     const labels = (verdict) => selected.filter((c) => c.verdict === verdict).map((c) => c.label);
@@ -218,6 +233,9 @@
     <div class="summary muted" role="status">
       {#if busy === 'clean'}
         <span title={t('candidates.cleaningNote')}>{t('candidates.cleaningNote')}</span>
+      {:else if armed}
+        <span title={summary}>{summary}</span>
+        <span class="on-disk warn">{t('candidates.confirmHint', { count: lasting.length })}</span>
       {:else if outcome}
         <!-- The result stays beside the button that produced it, not at the top of a long list.
              Status is carried by the words and the colour, never by an icon. -->
@@ -238,7 +256,11 @@
       {#if outcome && result.quarantined_bytes && busy === null}
         <button class="btn quiet" onclick={() => go('quarantine')}>{t('candidates.openQuarantine')}</button>
       {/if}
-      <button class="btn primary" aria-disabled={busy !== null || !selected.length} aria-busy={busy === 'clean'} onclick={clean}>{t('candidates.clean')}</button>
+      <button class="btn primary" class:danger={armed} class:armed aria-disabled={busy !== null || !selected.length} aria-busy={busy === 'clean'} onclick={clean} onblur={() => (armed = false)} onkeydown={(e) => {
+        if (e.key === 'Escape') armed = false;
+        // A held Enter repeats clicks past the 500 ms guard, which would confirm without a second gesture.
+        else if (e.key === 'Enter' && e.repeat) e.preventDefault();
+      }}><span class="swap"><span class:off={armed}>{t('candidates.clean')}</span><span class:off={!armed}>{t('candidates.confirmClean')}</span></span></button>
     </span>
   </footer>
 {:else if report === null}
@@ -513,7 +535,8 @@
     color: var(--text-1);
     font-weight: 550;
   }
-  .summary .outcome.failed {
+  .summary .outcome.failed,
+  .summary .warn {
     color: var(--danger);
   }
   /* Two lines rather than one cut short: these notes change what the click does. */
