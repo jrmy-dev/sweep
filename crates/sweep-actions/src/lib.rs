@@ -16,8 +16,12 @@ use std::ffi::OsString;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 pub use clean::{apply, apply_with_lock, plan};
+
+/// How long a held lock is retried on Unix before another sweep instance is assumed.
+const LOCK_GRACE: Duration = Duration::from_millis(500);
 pub use journal::{Entry, Outcome, Trigger};
 
 #[derive(Debug, Clone)]
@@ -45,16 +49,24 @@ impl State {
         self.root.join("quarantine")
     }
 
-    /// Takes the single-instance lock, failing at once if another sweep process holds it.
+    /// Takes the single-instance lock, failing if another sweep process holds it.
     /// The daemon and a manual run acting on the same scan would otherwise move the same items twice.
     pub fn lock(&self) -> io::Result<Lock> {
         std::fs::create_dir_all(&self.root)?;
         let path = self.root.join("sweep.lock");
         let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path)?;
-        match file.try_lock() {
-            Ok(()) => Ok(Lock { file }),
-            Err(TryLockError::WouldBlock) => Err(io::Error::new(io::ErrorKind::WouldBlock, Locked { path })),
-            Err(TryLockError::Error(e)) => Err(e),
+        // On Unix the lock belongs to the open file, which a child being started by another thread
+        // (a scan running `git`, say) shares until it execs: a run that just ended can leave it held
+        // for a moment. Windows does not hand its handles to children, so it refuses at once.
+        let grace = if cfg!(unix) { LOCK_GRACE } else { Duration::ZERO };
+        let started = Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Lock { file }),
+                Err(TryLockError::WouldBlock) if started.elapsed() < grace => std::thread::sleep(Duration::from_millis(10)),
+                Err(TryLockError::WouldBlock) => return Err(io::Error::new(io::ErrorKind::WouldBlock, Locked { path })),
+                Err(TryLockError::Error(e)) => return Err(e),
+            }
         }
     }
 }
@@ -119,6 +131,29 @@ pub use sweep_core::now_millis;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_released_within_the_grace_is_taken_and_one_still_held_is_refused() {
+        let root = std::env::temp_dir().join(format!("sweep-actions-lock-grace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let state = State { root: root.clone() };
+        let held = state.lock().unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(LOCK_GRACE / 5);
+            drop(held);
+        });
+        assert!(state.lock().is_ok(), "released while waiting");
+        release.join().unwrap();
+
+        let held = state.lock().unwrap();
+        let started = Instant::now();
+        let refused = state.lock().err().expect("still held after the grace");
+        assert!(is_locked(&refused), "{refused}");
+        assert!(started.elapsed() >= LOCK_GRACE);
+        drop(held);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn the_default_state_folder_follows_each_os() {
