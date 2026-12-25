@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 pub const BACKGROUND_FLAG: &str = "--background";
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "Sweep";
-const LAUNCH_AGENT: &str = "dev.sweep.app";
+const LAUNCH_AGENT: &str = "dev.byjrmy.sweep";
 
 /// The folders the entry lives under, from the app's path resolver.
 pub struct Places {
@@ -245,8 +245,8 @@ mod tests {
     fn each_os_has_its_own_entry() {
         let places = Places { home: PathBuf::from("/home/u"), config_dir: PathBuf::from("/home/u/.config") };
         assert_eq!(entry_path("windows", &places), None);
-        assert_eq!(entry_path("macos", &places), Some(Path::new("/home/u/Library/LaunchAgents/dev.sweep.app.plist").to_path_buf()));
-        assert_eq!(entry_path("linux", &places), Some(Path::new("/home/u/.config/autostart/dev.sweep.app.desktop").to_path_buf()));
+        assert_eq!(entry_path("macos", &places), Some(Path::new("/home/u/Library/LaunchAgents/dev.byjrmy.sweep.plist").to_path_buf()));
+        assert_eq!(entry_path("linux", &places), Some(Path::new("/home/u/.config/autostart/dev.byjrmy.sweep.desktop").to_path_buf()));
         assert_eq!(entry_path("freebsd", &places), entry_path("linux", &places));
     }
 
@@ -257,7 +257,7 @@ mod tests {
         assert!(plist.contains("<string>--background</string>"));
         assert!(plist.contains("<key>RunAtLoad</key>\n\t<true/>"));
         assert!(plist.contains("<string>Aqua</string>"));
-        assert!(plist.contains("<string>dev.sweep.app</string>"));
+        assert!(plist.contains("<string>dev.byjrmy.sweep</string>"));
     }
 
     #[test]
