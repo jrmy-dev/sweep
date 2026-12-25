@@ -2,7 +2,7 @@
 
 sweep is a tool for Windows 11, macOS and Linux that reclaims disk space and reports leftover processes on machines running many AI coding agents (Claude Code, Codex, Cursor) and developer tools. It only calls an item safe after checking that nothing would be lost, never deletes your files directly, and writes every action to a local journal.
 
-It comes as a command-line program (`sweep`, `sweep.exe` on Windows) and a desktop app that sits in the tray, or the menu bar on macOS. Releases, when available, are on the [GitHub releases page](https://github.com/jrmy-dev/sweep/releases): see [Install](#install). You can also [build from source](#build-from-source).
+It comes as a command-line program (`sweep`, `sweep.exe` on Windows) and a desktop app that sits in the tray, or the menu bar on macOS. Releases are on the [GitHub releases page](https://github.com/jrmy-dev/sweep/releases): see [Install](#install). You can also [build from source](#build-from-source). The website is [sweep.byjrmy.dev](https://sweep.byjrmy.dev).
 
 A scan on Windows:
 
@@ -43,6 +43,17 @@ The installers and binaries are not code-signed yet, so each system warns the fi
 - **Linux.** Make the AppImage executable with `chmod +x` on the downloaded file, then run it. The `.deb` and `.rpm` install with your package manager, for example `sudo apt install ./<file>.deb` or `sudo dnf install ./<file>.rpm`.
 
 The CLI archive holds `sweep` (or `sweep.exe`), the licences and this README; put the binary in a folder on your `PATH`. Each archive has a `.sha256` file next to it that `sha256sum -c` accepts (`shasum -a 256 -c` on macOS). On macOS, if a browser downloaded the archive, clear the quarantine flag before the first run with `xattr -d com.apple.quarantine sweep`.
+
+### Uninstall
+
+First restore anything you still want from the quarantine with `sweep undo <run-id>`, or free it with `sweep purge --run <run-id>`. In the app, turn off the start at login switch, then quit it from its tray menu. Then:
+
+- **Windows.** Uninstall Sweep from Settings, then Apps, then Installed apps (Apps & features on older builds).
+- **macOS.** Drag Sweep out of `/Applications` to the Bin.
+- **Linux.** Remove the package with `sudo apt remove sweep` or `sudo dnf remove sweep`, or delete the AppImage.
+- **CLI.** Delete the `sweep` binary (`sweep.exe` on Windows) from the folder you put it in.
+
+The state directory, the start at login entry, a saved API key and the app's WebView data stay behind until you delete them: [PRIVACY.md](PRIVACY.md#deleting-everything) lists each one.
 
 ## How verdicts work
 
@@ -166,7 +177,7 @@ The desktop app shows the same scan, the journal, the quarantine and the setting
 
 - **Tray.** Closing the window leaves the app in the tray, or the menu bar on macOS. On Windows and macOS, left-click the icon to reopen the window; on Linux, clicking it opens the menu. The menu has Open and Quit, and its first line shows the free space, a low-space warning or an available update. Only one instance runs: starting the app again brings up the existing window.
 - **Background loop.** While the app runs, it scans every `scan_interval_minutes`, cleans opted-in safe items if automatic cleaning is on, and expires the quarantine. No console window is opened. `sweep daemon` is the console equivalent; run one or the other, since they share a lock.
-- **Start at login.** A switch in Settings, named "Start with Windows" on Windows, "Open at login" on macOS and "Start at login" on Linux, makes the app start with `--background` when you sign in: in the tray, with no window. On Windows it adds a per-user value named `Sweep` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. On macOS it writes the launch agent `~/Library/LaunchAgents/dev.sweep.app.plist`, and refuses while the app runs from the disk image or from a temporary location macOS moved it to (App Translocation): keep it in the Applications folder. On Linux it writes `~/.config/autostart/dev.sweep.app.desktop` (under `$XDG_CONFIG_HOME` if you set it), pointing at the AppImage when you run one. Turning the switch off removes that value or file. No elevation is needed.
+- **Start at login.** A switch in Settings, named "Start with Windows" on Windows, "Open at login" on macOS and "Start at login" on Linux, makes the app start with `--background` when you sign in: in the tray, with no window. On Windows it adds a per-user value named `Sweep` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. On macOS it writes the launch agent `~/Library/LaunchAgents/dev.byjrmy.sweep.plist`, and refuses while the app runs from the disk image or from a temporary location macOS moved it to (App Translocation): keep it in the Applications folder. On Linux it writes `~/.config/autostart/dev.byjrmy.sweep.desktop` (under `$XDG_CONFIG_HOME` if you set it), pointing at the AppImage when you run one. Turning the switch off removes that value or file. No elevation is needed.
 - **Quarantine.** The Quarantine screen lists every run with what it holds and when it expires. Restore puts a run back; Delete now permanently deletes it and frees its space at once, after a second click on the same button.
 - **Low disk space.** There is no pop-up notification. When free space on the volume holding your home folder is under `alert_free_gb`, the first line of the tray menu says so, as does the tray tooltip on Windows and macOS, and the free-space figure in the app sidebar is highlighted.
 - **Languages.** The interface ships in English, French, Spanish, German, Portuguese, Italian, Japanese and Simplified Chinese. The language is picked from the system's preferred languages at launch and can be changed in Settings. Verdict reasons, manual hints and the reasons in the process list show in the app's language. The command line, the journal (including the result details on the History screen) and the MCP tools stay in English, and a scan saved by an older version of sweep shows its reasons in English until the next scan.
@@ -176,7 +187,7 @@ The desktop app shows the same scan, the journal, the quarantine and the setting
 The desktop app checks for a new version about a minute after it starts, then once a day while it runs, window open or not. The check is one request for `latest.json` from the project's GitHub releases and sends nothing about your disk (see [PRIVACY.md](PRIVACY.md)). Turn it off with "Check for updates automatically" in Settings; "Check now" next to it runs one check when you press it. The CLI never checks.
 
 - **Nothing is downloaded until you press Install.** A new version shows as a banner in the window and as the first line of the tray menu.
-- **Packages are signed.** The app checks the package's signature against the public key built into it before installing, and refuses one that does not match. A copy built without an update key, such as one you build from source, never checks and cannot update itself.
+- **Packages are signed.** The app checks the package's signature against the public key built into it before installing, and refuses one that does not match. The project's public key is committed in `app/src-tauri/tauri.conf.json`, so a copy you build from source checks the official releases like an installed one and can replace itself with an official signed build; see [Build from source](#build-from-source). A copy built with that key blanked never checks and cannot update itself.
 - **Not during a run.** The app refuses to install an update while a scan, a clean or another sweep run is acting on the disk; install it once that has finished.
 - **Restart.** On Windows the installer closes Sweep, updates it and starts it again. On macOS and Linux the banner asks you to restart the app.
 - **Where it cannot update itself.** Replacing a `.deb` or `.rpm` copy needs administrator rights, which Sweep never asks for: those copies do not check for updates, and you get new versions from the [releases page](https://github.com/jrmy-dev/sweep/releases) or your package manager. Only the AppImage updates itself on Linux. On macOS, Sweep installs an update only where you can replace the app yourself; in a folder you cannot write, it tells you to download the new version instead.
@@ -315,7 +326,7 @@ cargo build --release
 ./target/release/sweep clean --apply
 ```
 
-The desktop app (Tauri and Svelte) lives in `app/` and additionally needs Node.js and pnpm. On Linux it also needs the WebKitGTK and tray libraries, for example on Debian and Ubuntu `sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev pkg-config`:
+The desktop app (Tauri and Svelte) lives in `app/` and additionally needs Node.js 22 and pnpm 11, the versions CI uses. On Linux it also needs the WebKitGTK and tray libraries, for example on Debian and Ubuntu `sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev pkg-config patchelf`:
 
 ```sh
 cd app
@@ -323,9 +334,19 @@ pnpm install
 pnpm tauri build
 ```
 
-A build made this way has no update key, so it never checks for updates.
+A build made this way carries the project's update public key from `app/src-tauri/tauri.conf.json`. On Windows, macOS and as a Linux AppImage it checks the official GitHub releases like an installed copy, and pressing Install replaces it with the official signed build; `pnpm tauri dev` checks too on Windows and macOS. To keep your own build, turn off "Check for updates automatically" in Settings (`check_updates = false`), or blank `plugins.updater.pubkey` in that file before building: a copy built without a key never checks.
 
 Run the tests with `cargo test`.
+
+## Reporting a bug
+
+Open an issue on [GitHub](https://github.com/jrmy-dev/sweep/issues) with:
+
+- the output of `sweep --version`, and your operating system and its version;
+- the command you ran, or what you did in the app, and whether `--apply` was used;
+- if an action was involved, the relevant lines of `sweep history --json`, with any path you do not want to share removed.
+
+For a security problem, such as sweep removing something a gate should have protected, do not open a public issue: follow [SECURITY.md](SECURITY.md).
 
 ## Roadmap
 
@@ -337,7 +358,7 @@ Planned and not implemented yet:
 
 ## How it compares
 
-Several good tools already reclaim developer disk space. [kondo](https://github.com/tbillington/kondo) and [npkill](https://github.com/voidcosmos/npkill) find and remove build and dependency folders across projects, and [WizTree](https://diskanalyzer.com/) shows where space went on a whole drive. None of them is aware of git state, so they cannot tell you whether a worktree holds a commit that exists nowhere else or whether a session is running inside it; that question is what sweep is built around. yardmaster is the closest in spirit and is a broader dashboard for agent worktrees. sweep is narrower: verdicts first, and no deletion without a journal entry. If one of those tools already fits your workflow, keep using it.
+Several good tools already reclaim developer disk space. [kondo](https://github.com/tbillington/kondo) and [npkill](https://github.com/voidcosmos/npkill) find and remove build and dependency folders across projects, and [WizTree](https://diskanalyzer.com/) shows where space went on a whole drive. None of them is aware of git state, so they cannot tell you whether a worktree holds a commit that exists nowhere else or whether a session is running inside it; that question is what sweep is built around: verdicts first, and no deletion without a journal entry. If one of those tools already fits your workflow, keep using it.
 
 ## Licence
 

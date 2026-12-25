@@ -3,7 +3,6 @@
 <head>
 <meta charset="utf-8">
 <title>sweep · reclaim the disk space coding agents leave behind</title>
-<meta name="claude:search" content="Landing page for sweep, a free local disk cleaner for machines running coding agents such as Claude Code, Codex and Cursor. It replays one run on a sample machine from scan to plan to apply, lists where sweep looks and what it may do, the ten checks before a worktree goes and the six before a build folder moves, the journal’s own reasons for a skip or failure, the commands sweep runs to free space, what leaves the machine, every default and fixed value, current limits and the installers for Windows, macOS and Linux.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#fcfcfb" media="(prefers-color-scheme: light)">
@@ -12,7 +11,9 @@
 <meta property="og:type" content="website">
 <meta property="og:title" content="sweep · reclaim the disk space coding agents leave behind">
 <meta property="og:description" content="Finds the caches, stale worktrees and build folders coding agents leave behind. Nothing is called safe until every check passes, and nothing is deleted directly. Windows, macOS and Linux.">
-<meta property="og:image" content="https://sweep-zeta-beige.vercel.app/og-image.png">
+<link rel="canonical" href="https://sweep.byjrmy.dev/">
+<meta property="og:url" content="https://sweep.byjrmy.dev/">
+<meta property="og:image" content="https://sweep.byjrmy.dev/og-image.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
@@ -1112,8 +1113,8 @@ Needs review. To include one, add its exact label:<span class="ap">--approve "Do
       <h3 class="never-title">Where sweep keeps its files</h3>
       <dl class="where-list">
         <div><dt>State folder<span>Command line and desktop app</span></dt><dd><code>%LOCALAPPDATA%\sweep</code> on Windows, <code>~/Library/Application Support/sweep</code> on macOS, <code>$XDG_STATE_HOME/sweep</code> when absolute, else <code>~/.local/state/sweep</code>, on Linux, or <code>SWEEP_STATE_DIR</code> before all three. Beside <code>config.toml</code> it holds <code>journal.jsonl</code>, one JSON line per intent and per result, <code class="nw">last-scan.json</code>, <code>quarantine/&lt;run&gt;</code>, <code>sweep.lock</code>, and <code class="nw">cleaner-stdout.log</code> and <code class="nw">cleaner-stderr.log</code>, the output of the last cleaner, or of the last Docker command a compaction ran, overwritten each time.</dd></div>
-        <div><dt>WebView data<span>Desktop app</span></dt><dd><code>%LOCALAPPDATA%\dev.sweep.app</code> on Windows, <code>~/.local/share/dev.sweep.app</code> or the same name under <code>XDG_DATA_HOME</code> on Linux, WebKit’s default store on macOS.</dd></div>
-        <div><dt>Login entry<span>Desktop app, while the switch is on</span></dt><dd>Value <code>Sweep</code> under <code>HKCU\Software\<wbr>Microsoft\Windows\<wbr>CurrentVersion\Run</code> on Windows, <code>~/Library/<wbr>LaunchAgents/<wbr>dev.sweep.app.plist</code> on macOS, <code>~/.config/<wbr>autostart/<wbr>dev.sweep.app.desktop</code>, or the same under <code>XDG_CONFIG_HOME</code>, on Linux.</dd></div>
+        <div><dt>WebView data<span>Desktop app</span></dt><dd><code>%LOCALAPPDATA%\dev.byjrmy.sweep</code> on Windows, <code>~/.local/share/dev.byjrmy.sweep</code> or the same name under <code>XDG_DATA_HOME</code> on Linux, WebKit’s default store on macOS.</dd></div>
+        <div><dt>Login entry<span>Desktop app, while the switch is on</span></dt><dd>Value <code>Sweep</code> under <code>HKCU\Software\<wbr>Microsoft\Windows\<wbr>CurrentVersion\Run</code> on Windows, <code>~/Library/<wbr>LaunchAgents/<wbr>dev.byjrmy.sweep.plist</code> on macOS, <code>~/.config/<wbr>autostart/<wbr>dev.byjrmy.sweep.desktop</code>, or the same under <code>XDG_CONFIG_HOME</code>, on Linux.</dd></div>
         <div><dt>Claude API key<span>Desktop app, once saved</span></dt><dd>Entry <code class="nw">anthropic-api-key</code> of service <code>sweep</code> in the system credential store.</dd></div>
       </dl>
     </div>
@@ -1290,7 +1291,7 @@ Needs review. To include one, add its exact label:<span class="ap">--approve "Do
     t.querySelectorAll('td').forEach((c) => c.setAttribute('role', 'cell'));
   });
 
-  // In a cross-origin frame, such as the published artifact, rootMargin is ignored unless the
+  // In a cross-origin frame, rootMargin is ignored unless the
   // root is the document itself. An engine that rejects a document root gets the implicit one.
   const observer = (cb, opts) => {
     try { return new IntersectionObserver(cb, { root: document, ...opts }); } catch { return new IntersectionObserver(cb, opts); }

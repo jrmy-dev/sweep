@@ -10,7 +10,9 @@
   <meta property="og:type" content="website">
   <meta property="og:title" content="Privacy: sweep">
   <meta property="og:description" content="sweep is a local tool. It has no telemetry and needs no account. The desktop app checks GitHub for updates, which you can turn off, and that check sends nothing about your disk.">
-  <meta property="og:image" content="og-image.png">
+  <link rel="canonical" href="https://sweep.byjrmy.dev/privacy.html">
+  <meta property="og:url" content="https://sweep.byjrmy.dev/privacy.html">
+  <meta property="og:image" content="https://sweep.byjrmy.dev/og-image.png">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -123,8 +125,8 @@
             <p>The desktop app adds a few things outside that folder.</p>
           </div>
           <dl class="rows block">
-            <div><dt>WebView data</dt><dd>The WebView's own cache and local storage. The local storage holds the interface language once you pick one in Settings; automatic detection stores nothing. Windows: <code>%LOCALAPPDATA%\dev.sweep.app</code>. macOS: <code>~/Library/WebKit/dev.sweep.app</code> and <code>~/Library/Caches/dev.sweep.app</code>. Linux: <code>~/.local/share/dev.sweep.app</code> (under <code>$XDG_DATA_HOME</code> if you set it).</dd></div>
-            <div><dt>Start at login</dt><dd>Present only while the switch ("Start with Windows", "Open at login", "Start at login") is on. It holds the path of the app and the <code>--background</code> flag. Windows: a value named <code>Sweep</code> under <code>HKCU\Software\Microsoft\Windows\CurrentVersion\Run</code>. macOS: <code>~/Library/LaunchAgents/dev.sweep.app.plist</code>. Linux: <code>~/.config/autostart/dev.sweep.app.desktop</code> (under <code>$XDG_CONFIG_HOME</code> if you set it).</dd></div>
+            <div><dt>WebView data</dt><dd>The WebView's own cache and local storage. The local storage holds the interface language once you pick one in Settings; automatic detection stores nothing. Windows: <code>%LOCALAPPDATA%\dev.byjrmy.sweep</code>. macOS: <code>~/Library/WebKit/dev.byjrmy.sweep</code> and <code>~/Library/Caches/dev.byjrmy.sweep</code>. Linux: <code>~/.local/share/dev.byjrmy.sweep</code> (under <code>$XDG_DATA_HOME</code> if you set it).</dd></div>
+            <div><dt>Start at login</dt><dd>Present only while the switch ("Start with Windows", "Open at login", "Start at login") is on. It holds the path of the app and the <code>--background</code> flag. Windows: a value named <code>Sweep</code> under <code>HKCU\Software\Microsoft\Windows\CurrentVersion\Run</code>. macOS: <code>~/Library/LaunchAgents/dev.byjrmy.sweep.plist</code>. Linux: <code>~/.config/autostart/dev.byjrmy.sweep.desktop</code> (under <code>$XDG_CONFIG_HOME</code> if you set it).</dd></div>
             <div><dt>API key</dt><dd>Only if you save one for the second opinion from Claude: an entry <code>anthropic-api-key</code> of service <code>sweep</code> in Windows Credential Manager, the macOS Keychain, or the Secret Service on Linux (GNOME Keyring, KWallet). On Linux the app also caches a copy in the kernel keyring (keyutils), in memory only, which stays until you restart or expires a few days after you log out. "Remove key" in Settings deletes both copies.</dd></div>
           </dl>
           <p class="note block">The app loads its interface and fonts from its own bundle. It contacts a server only for the update check and the second opinion from Claude, below.</p>
@@ -162,7 +164,7 @@
             <div><dt>What it sends</dt><dd>Nothing about your disk, your files, your scans or your settings. As with any download, GitHub sees your IP address and the request's user agent, and handles them under its own terms.</dd></div>
             <div><dt>The download</dt><dd>Only when you press Install, from the same GitHub release and asset host. The package is checked against the signing key built into the app before it is installed.</dd></div>
             <div><dt>Turning it off</dt><dd>Turn off "Check for updates automatically" in Settings (<code>check_updates = false</code> in <code>config.toml</code>). The app then makes no request on its own; "Check now" still works when you press it.</dd></div>
-            <div><dt>Builds without an update key</dt><dd>A copy built without an update signing key, such as one you build from source, never checks.</dd></div>
+            <div><dt>Builds from source</dt><dd>The project's update public key is committed in the source, so a copy you build yourself makes the same check as an installed one, and the same switch turns it off. A copy built with that key removed never checks.</dd></div>
           </dl>
         </div>
       </div>
@@ -218,7 +220,7 @@
         </div>
         <div>
           <dl class="rows block">
-            <div><dt>No cookies, no analytics</dt><dd>No cookies, no analytics or tracking, and nothing stored in your browser. The pages, fonts and images all come from this site.</dd></div>
+            <div><dt>No cookies, no analytics</dt><dd>No cookies, no analytics or tracking, and nothing stored in your browser on <a href="https://sweep.byjrmy.dev/">sweep.byjrmy.dev</a>. The pages, fonts and images all come from this site.</dd></div>
             <div><dt>One request to GitHub</dt><dd>The home page asks <code>api.github.com</code> for the latest release of sweep, to show the names and sizes of the files to download. As with any request, GitHub sees your IP address, your browser's user agent and the address of this site, and handles them under its own terms. Nothing else is sent. If the request fails or is blocked, the page still lists every installer.</dd></div>
           </dl>
         </div>
@@ -233,13 +235,13 @@
         </div>
         <div>
           <ol class="steps">
-            <li><span><strong>Turn off the start at login switch</strong> in the app's Settings ("Start with Windows", "Open at login" on macOS, "Start at login" on Linux). This removes its entry. By hand: on Windows, delete the value <code>Sweep</code> under <code>HKCU\Software\Microsoft\Windows\CurrentVersion\Run</code>; on macOS, delete <code>~/Library/LaunchAgents/dev.sweep.app.plist</code>; on Linux, delete <code>~/.config/autostart/dev.sweep.app.desktop</code>.</span></li>
+            <li><span><strong>Turn off the start at login switch</strong> in the app's Settings ("Start with Windows", "Open at login" on macOS, "Start at login" on Linux). This removes its entry. By hand: on Windows, delete the value <code>Sweep</code> under <code>HKCU\Software\Microsoft\Windows\CurrentVersion\Run</code>; on macOS, delete <code>~/Library/LaunchAgents/dev.byjrmy.sweep.plist</code>; on Linux, delete <code>~/.config/autostart/dev.byjrmy.sweep.desktop</code>.</span></li>
             <li><span><strong>Remove the API key</strong>, if you saved one, with "Remove key" in Settings. By hand: delete the <code>sweep</code> entry in Windows Credential Manager, in Keychain Access on macOS, or in your keyring app on Linux (such as Passwords and Keys, or KWalletManager). On Linux that leaves the copy cached in the kernel keyring, which only "Remove key" clears, until you restart or it expires a few days after you log out.</span></li>
             <li><span><strong>Quit the app</strong> from its tray menu (the menu bar on macOS), and stop <code>sweep daemon</code> if you run it.</span></li>
             <li><span><strong>Unregister the MCP server and the session hooks</strong> in your agent's settings, if you registered them.</span></li>
             <li><span><strong>Restore what you still want</strong> from the quarantine with <code>sweep undo &lt;run-id&gt;</code>. <code>sweep history</code> lists the run ids.</span></li>
             <li><span><strong>Delete the state directory</strong>: <code>%LOCALAPPDATA%\sweep</code> on Windows, <code>~/Library/Application Support/sweep</code> on macOS, <code>~/.local/state/sweep</code> on Linux (<code>$XDG_STATE_HOME/sweep</code> if you set <code>XDG_STATE_HOME</code>), or the folder you set in <code>SWEEP_STATE_DIR</code>. This permanently deletes the quarantine with it.</span></li>
-            <li><span><strong>If you used the desktop app</strong>, also delete its WebView data: <code>%LOCALAPPDATA%\dev.sweep.app</code> on Windows; <code>~/Library/WebKit/dev.sweep.app</code> and <code>~/Library/Caches/dev.sweep.app</code> on macOS; <code>~/.local/share/dev.sweep.app</code> on Linux.</span></li>
+            <li><span><strong>If you used the desktop app</strong>, also delete its WebView data: <code>%LOCALAPPDATA%\dev.byjrmy.sweep</code> on Windows; <code>~/Library/WebKit/dev.byjrmy.sweep</code> and <code>~/Library/Caches/dev.byjrmy.sweep</code> on macOS; <code>~/.local/share/dev.byjrmy.sweep</code> on Linux.</span></li>
           </ol>
           <p class="note block">Removing the app and the binaries then leaves nothing of sweep behind.</p>
         </div>
