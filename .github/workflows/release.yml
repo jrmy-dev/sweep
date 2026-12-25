@@ -7,9 +7,12 @@ on:
     types: [completed]
 
 permissions:
-  contents: write
-  issues: write
-  pull-requests: write
+  contents: read
+
+# Never cancel a run halfway: it may already have tagged or published.
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   release:
@@ -21,6 +24,12 @@ jobs:
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
+    # semantic-release pushes the release commit and tag, creates the GitHub release and
+    # comments on the issues and pull requests it ships.
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
     outputs:
       published: ${{ steps.semrel.outputs.published }}
       version: ${{ steps.semrel.outputs.version }}
@@ -46,7 +55,7 @@ jobs:
             echo "::error::the TAURI_SIGNING_PRIVATE_KEY secret is missing or empty: the updater packages could not be signed"
             exit 1
           fi
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         with:
           version: 11
       - uses: actions/setup-node@v4
@@ -89,16 +98,20 @@ jobs:
           # aarch64-unknown-linux-gnu on ubuntu-22.04-arm can be added once the repository
           # is public: that runner is only free for public repositories.
     runs-on: ${{ matrix.os }}
+    # Uploads the archives to the release.
+    permissions:
+      contents: write
     env:
       VERSION: ${{ needs.release.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: v${{ needs.release.outputs.version }}
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: stable
           targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build the CLI
         if: runner.os != 'macOS'
         run: cargo build --release --locked -p sweep-cli
@@ -144,6 +157,8 @@ jobs:
     if: needs.release.outputs.published == 'true'
     strategy:
       fail-fast: false
+      # One at a time: each job downloads, merges and re-uploads latest.json.
+      max-parallel: 1
       matrix:
         include:
           - os: windows-latest
@@ -155,6 +170,9 @@ jobs:
           # ubuntu-22.04-arm (args: '') can be added once the repository is public:
           # that runner is only free for public repositories.
     runs-on: ${{ matrix.os }}
+    # tauri-action uploads the installers and latest.json to the release.
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -164,7 +182,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev pkg-config patchelf
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         with:
           version: 11
       - uses: actions/setup-node@v4
@@ -172,10 +190,11 @@ jobs:
           node-version: 22
           cache: pnpm
           cache-dependency-path: app/pnpm-lock.yaml
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: stable
           targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: app/src-tauri
           key: ${{ matrix.os }}
@@ -191,7 +210,7 @@ jobs:
           node -e "const fs=require('fs');const f='app/src-tauri/tauri.conf.json';const c=JSON.parse(fs.readFileSync(f,'utf8'));c.bundle.createUpdaterArtifacts=true;fs.writeFileSync(f,JSON.stringify(c,null,2)+'\n')"
           echo "Updater artifacts enabled"
       # Builds the installers and attaches them to the release created above.
-      - uses: tauri-apps/tauri-action@v0
+      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -205,12 +224,15 @@ jobs:
           includeUpdaterJson: true
 
   # Each installers job downloads latest.json, merges its platform and uploads it again,
-  # so two jobs finishing together can drop each other's entry. This job checks the result.
+  # so a lost or failed upload leaves a platform out. This job checks the result.
   # To repair a missing platform, re-run the installers job of that platform.
   updater-manifest:
     needs: [release, installers]
     if: always() && needs.release.outputs.published == 'true'
     runs-on: ubuntu-latest
+    # Only downloads latest.json.
+    permissions:
+      contents: read
     env:
       VERSION: ${{ needs.release.outputs.version }}
     steps:

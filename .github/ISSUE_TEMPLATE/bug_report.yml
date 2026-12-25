@@ -1,0 +1,66 @@
+name: Bug report
+description: Something in sweep went wrong or behaved unexpectedly.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this. Please remove personal paths, user names and repository names from anything you paste.
+  - type: input
+    id: version
+    attributes:
+      label: sweep version
+      description: Output of `sweep --version`, or the version shown in the desktop app's Settings.
+      placeholder: sweep 1.2.3
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and version
+      placeholder: Windows 11 24H2, macOS 15.2, Ubuntu 24.04
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where did it happen?
+      options:
+        - CLI
+        - Desktop app
+        - Both
+    validations:
+      required: true
+  - type: textarea
+    id: ran
+    attributes:
+      label: What you ran
+      description: The command or the actions in the app. Say whether `clean --apply` or "Clean safe items automatically" was involved.
+      placeholder: sweep clean --apply --approve "..."
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant output
+      description: The matching lines of `sweep history --json` or `sweep scan --json`, with personal paths removed.
+      render: json
+  - type: checkboxes
+    id: not-security
+    attributes:
+      label: Not a security issue
+      options:
+        - label: This is not a security vulnerability. Those go through the [security policy](https://github.com/jrmy-dev/sweep/security/policy) instead of a public issue.
+          required: true

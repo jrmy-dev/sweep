@@ -5,6 +5,9 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 authors = ["Jérémy (jrmy-dev) <contact@byjrmy.dev>"]
 repository = "https://github.com/jrmy-dev/sweep"
+description = "Sweep desktop app: tray, background cleaning loop, settings and updates"
+homepage = "https://sweep.byjrmy.dev"
+publish = false
 
 # Kept out of the root workspace: the desktop shell pulls in a large dependency tree
 # that the core crates and their tests should not have to build.

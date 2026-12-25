@@ -1,0 +1,31 @@
+name: Feature request
+description: Suggest a new rule, cleaner or improvement.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What takes up space or gets in your way today? Name the tool and where it keeps its data, if you know.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Proposed change
+      description: What sweep should do about it.
+    validations:
+      required: true
+  - type: textarea
+    id: safety
+    attributes:
+      label: How it keeps sweep's safety rules
+      description: |
+        sweep acts on other people's disks, so new rules follow the [rule requirements](https://github.com/jrmy-dev/sweep/blob/main/CONTRIBUTING.md#writing-or-changing-a-rule). How can sweep tell the data is safe to remove, what happens when that check cannot run, and which existing action would it use (the tool's own cleaner, quarantine, or a manual hint)?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: Other approaches you considered, or how you handle it today.

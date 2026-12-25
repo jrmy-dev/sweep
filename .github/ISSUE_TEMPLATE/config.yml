@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/jrmy-dev/sweep/security/policy
+    about: Report security issues privately, never in a public issue.
+  - name: Website
+    url: https://sweep.byjrmy.dev
+    about: What sweep cleans, how it decides, and its privacy policy.

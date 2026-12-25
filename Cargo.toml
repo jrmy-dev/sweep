@@ -8,6 +8,8 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 authors = ["Jérémy (jrmy-dev) <contact@byjrmy.dev>"]
 repository = "https://github.com/jrmy-dev/sweep"
+homepage = "https://sweep.byjrmy.dev"
+publish = false
 
 [profile.release]
 lto = "thin"
