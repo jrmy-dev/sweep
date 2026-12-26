@@ -690,7 +690,12 @@ mod tests {
     }
 
     fn git(dir: &Path, args: &[&str]) -> String {
-        let identity = ["-c", "user.name=sweep", "-c", "user.email=sweep@example.invalid", "-c", "commit.gpgsign=false"];
+        // No background maintenance: on macOS a detached `git maintenance` briefly sits in the
+        // repository after a commit, and the liveness gate rightly reads that as the repo in use.
+        let identity = [
+            "-c", "user.name=sweep", "-c", "user.email=sweep@example.invalid", "-c", "commit.gpgsign=false",
+            "-c", "maintenance.auto=false", "-c", "gc.auto=0",
+        ];
         let out = std::process::Command::new("git").arg("-C").arg(dir).args(identity).args(args).output().unwrap();
         assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
