@@ -50,7 +50,8 @@
     }
     // The row that held focus is gone; the h1 rather than the next row's button, so an extra Enter cannot act on another run.
     await tick();
-    if (!document.activeElement || document.activeElement === document.body) document.querySelector('main h1')?.focus();
+    const heading = document.querySelector('main h1');
+    if ((!document.activeElement || document.activeElement === document.body) && heading instanceof HTMLElement) heading.focus();
   }
 
   // aria-disabled keeps the buttons clickable from the keyboard, so the guard lives here.

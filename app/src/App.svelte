@@ -16,6 +16,8 @@
   import UpdateBanner from './lib/UpdateBanner.svelte';
   import { updates } from './lib/updates.svelte.js';
 
+  // Each screen takes only the props it uses; `active.view` is handed all of them.
+  /** @type {{ id: string, name: string, icon: import('svelte').Component<any>, view: import('svelte').Component<any> }[]} */
   const screens = [
     { id: 'overview', name: 'nav.overview', icon: LayoutDashboard, view: Overview },
     { id: 'candidates', name: 'nav.candidates', icon: ListChecks, view: Candidates },
@@ -80,7 +82,7 @@
   }
 
   // WKWebView on macOS has no userAgentData, so the deprecated platform string is the fallback.
-  const mac = /mac/i.test(navigator.userAgentData?.platform ?? navigator.platform);
+  const mac = /mac/i.test(/** @type {any} */ (navigator).userAgentData?.platform ?? navigator.platform);
   const shortcut = (i) => (mac ? `⌘${i + 1}` : `Ctrl+${i + 1}`);
 
   function onkeydown(event) {

@@ -357,6 +357,7 @@
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
+    line-clamp: 2;
     line-height: 16px;
   }
   .col-head + .group {
@@ -396,6 +397,7 @@
   .item:has(input:focus-visible) .line > .reason {
     display: block;
     -webkit-line-clamp: unset;
+    line-clamp: unset;
   }
   .item:has(input:checked) {
     background: var(--tint-accent);
@@ -459,6 +461,7 @@
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
+    line-clamp: 2;
     overflow: hidden;
     font-size: 12px;
     line-height: 16px;
@@ -544,6 +547,7 @@
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
+    line-clamp: 2;
     overflow: hidden;
     white-space: normal;
     font-size: 12px;

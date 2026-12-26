@@ -37,8 +37,8 @@
     // Rounded: a day across a daylight saving change lasts 23 or 25 hours.
     const back = Math.round((midnight(Date.now()) - midnight(ms)) / 86_400_000);
     if (back === 0 || back === 1) return new Intl.RelativeTimeFormat(locale(), { numeric: 'auto' }).format(back === 0 ? 0 : -1, 'day');
-    const year = new Date(ms).getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {};
-    return new Intl.DateTimeFormat(locale(), { weekday: 'long', day: 'numeric', month: 'long', ...year }).format(ms);
+    const year = new Date(ms).getFullYear() !== new Date().getFullYear() ? 'numeric' : undefined;
+    return new Intl.DateTimeFormat(locale(), { weekday: 'long', day: 'numeric', month: 'long', year }).format(ms);
   }
   const time = (ms) => new Intl.DateTimeFormat(locale(), { hour: '2-digit', minute: '2-digit' }).format(ms);
 

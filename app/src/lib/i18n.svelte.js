@@ -16,6 +16,7 @@ const loaders = import.meta.glob(['./locales/*.js', '!./locales/en.js'], { impor
 const STORAGE_KEY = 'sweep.locale';
 const supported = (code) => Object.hasOwn(languages, code ?? '');
 
+/** @type {{ locale: string, dict: Record<string, string>, plural: Intl.PluralRules }} */
 let active = $state.raw({ locale: 'en', dict: en, plural: new Intl.PluralRules('en') });
 let wanted = 'en';
 
@@ -23,7 +24,7 @@ export const locale = () => active.locale;
 
 async function apply(code) {
   wanted = code;
-  const dict = code === 'en' ? en : await loaders[`./locales/${code}.js`]();
+  const dict = /** @type {Record<string, string>} */ (code === 'en' ? en : await loaders[`./locales/${code}.js`]());
   // A slower earlier request must not overwrite a later choice.
   if (wanted !== code) return;
   active = { locale: code, dict, plural: new Intl.PluralRules(code) };

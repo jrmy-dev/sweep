@@ -95,6 +95,7 @@
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
+    line-clamp: 2;
     overflow: hidden;
     font-size: 12px;
     line-height: 16px;
@@ -105,6 +106,7 @@
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
+    line-clamp: 2;
     overflow: hidden;
     /* Not overflow-wrap: it prefers a hyphen, which splits "worker-/service.cjs" as if it were two words. */
     word-break: break-all;

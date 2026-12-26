@@ -39,7 +39,7 @@ $env:SWEEP_STATE_DIR = "$env:TEMP\sweep-dev-state"
 export SWEEP_STATE_DIR="${TMPDIR:-/tmp}/sweep-dev-state"
 ```
 
-The desktop app is in `app/` and needs Node.js 22 and pnpm 11, the versions CI uses: `pnpm install`, then `pnpm tauri dev`. On Linux it also needs the WebKitGTK and tray development packages, for example `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev pkg-config patchelf` on Debian and Ubuntu. While the app runs, its background loop holds the same lock as a manual `clean --apply` during each pass, and it uses the state directory from the environment it was started in.
+The desktop app is in `app/` and needs Node.js 22 and pnpm 11, the versions CI uses: `pnpm install`, then `pnpm tauri dev`. `pnpm check` runs svelte-check, which type-checks the JavaScript and the components as CI does. On Linux it also needs the WebKitGTK and tray development packages, for example `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev pkg-config patchelf` on Debian and Ubuntu. While the app runs, its background loop holds the same lock as a manual `clean --apply` during each pass, and it uses the state directory from the environment it was started in.
 
 The project's update public key is committed in `app/src-tauri/tauri.conf.json`, so a copy you build with `pnpm tauri build` checks the official GitHub releases like an installed one (on Windows, macOS and as a Linux AppImage), and pressing Install replaces it with the official signed build; `pnpm tauri dev` checks too on Windows and macOS. Turn off "Check for updates automatically" in Settings, or blank `plugins.updater.pubkey` before building, to keep your build.
 
