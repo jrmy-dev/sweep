@@ -524,6 +524,35 @@ mod tests {
     /// renamed or deleted: what an open file does on Windows. Root ignores permissions, and CI
     /// runners do not run tests as root.
     #[cfg(unix)]
+    #[test]
+    fn diag_tool_probe_misses() {
+        use std::os::unix::process::CommandExt;
+        let root = scratch("diag-probe");
+        let program = format!("sweep-probe-{}", std::process::id());
+        let script = standin(&root, &program, "sleep 30\nexit 0\n");
+        let mut child = std::process::Command::new("/bin/sh").arg(&script).process_group(0).spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        let pid = sysinfo::Pid::from_u32(child.id());
+        let (mut misses, mut samples) = (0, Vec::new());
+        for _ in 0..300 {
+            let mut system = sysinfo::System::new().unwrap();
+            system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::Always));
+            let hit = tool::is_running(&program);
+            if hit != Some(true) {
+                misses += 1;
+                let p = system.process(pid);
+                if samples.len() < 5 {
+                    samples.push(format!("{hit:?} name={:?} cmd={:?}", p.map(|p| p.name().to_owned()), p.map(|p| p.cmd().to_vec())));
+                }
+            }
+        }
+        tool::kill_tree(&mut child);
+        eprintln!("DIAG misses={misses}/300 samples={samples:#?}");
+        fs::remove_dir_all(&root).unwrap();
+        if cfg!(target_os = "macos") { panic!("DIAG done"); }
+    }
+
+    #[cfg(unix)]
     struct ReadOnly(PathBuf);
 
     #[cfg(unix)]
