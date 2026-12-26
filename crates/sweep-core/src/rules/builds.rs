@@ -510,3 +510,42 @@ mod tests {
         assert!(elsewhere.join("precious.txt").exists());
     }
 }
+
+#[cfg(test)]
+mod diag {
+    use super::*;
+
+    #[test]
+    fn diag_stale_build_gates() {
+        let root = std::env::temp_dir().join(format!("sweep-diag-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let repo = root.join("repo");
+        fs::create_dir_all(repo.join("node_modules/pkg")).unwrap();
+        fs::write(repo.join(".gitignore"), "node_modules/\n").unwrap();
+        fs::write(repo.join("package.json"), "{}").unwrap();
+        for args in [&["init", "-q", "-b", "main"][..], &["add", "-A"], &["commit", "-q", "-m", "init"]] {
+            let st = std::process::Command::new("git").arg("-C").arg(&repo)
+                .args(["-c", "user.name=s", "-c", "user.email=s@example.invalid", "-c", "commit.gpgsign=false"])
+                .args(args).status().unwrap();
+            assert!(st.success());
+        }
+        fs::write(repo.join("node_modules/pkg/index.js"), "x").unwrap();
+        let home = root.join("home");
+        let config = ScanConfig { home: home.clone(), repo_roots: vec![root.clone()], build_min_age: Duration::ZERO, ..ScanConfig::from_env().unwrap() };
+        let liveness = Liveness::capture(&home);
+        let now = SystemTime::now();
+        let head = fs::metadata(repo.join(".git/HEAD")).unwrap().modified().unwrap();
+        let index = fs::metadata(repo.join(".git/index")).unwrap().modified().unwrap();
+        eprintln!("DIAG repos={:?}", repositories(&config));
+        eprintln!("DIAG key={} in_use={:?} unreadable={:?}", liveness_key(&repo), in_use(&repo, &liveness), liveness.unreadable().map(|u| u.0));
+        let inside: Vec<_> = liveness.process_cwds.iter().flatten().filter(|c| c.contains("sweep-diag")).collect();
+        eprintln!("DIAG cwds_inside={inside:?} sessions={:?}", liveness.session_cwds);
+        eprintln!("DIAG now={now:?} head={head:?} index={index:?} head_ahead={} index_ahead={}", head > now, index > now);
+        eprintln!("DIAG inactive={} log={:?}", is_inactive(&repo, Duration::ZERO), git(&repo, &["log", "-1", "--all", "--format=%ct"]));
+        let arts: Vec<_> = project_dirs(&repo).iter().flat_map(|p| artifact_dirs(p)).collect();
+        eprintln!("DIAG artifacts={arts:?} ignored={:?}", ignored(&repo, arts.clone()));
+        eprintln!("DIAG scan={:?}", scan(&config, &liveness).len());
+        let _ = fs::remove_dir_all(&root);
+        if cfg!(target_os = "macos") { panic!("DIAG done"); }
+    }
+}
