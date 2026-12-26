@@ -545,6 +545,15 @@ mod diag {
         let arts: Vec<_> = project_dirs(&repo).iter().flat_map(|p| artifact_dirs(p)).collect();
         eprintln!("DIAG artifacts={arts:?} ignored={:?}", ignored(&repo, arts.clone()));
         eprintln!("DIAG scan={:?}", scan(&config, &liveness).len());
+        let mut sys = sysinfo::System::new().unwrap();
+        sys.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing().with_cwd(sysinfo::UpdateKind::Always).with_cmd(sysinfo::UpdateKind::Always).with_exe(sysinfo::UpdateKind::Always));
+        for (pid, p) in sys.processes() {
+            if p.cwd().is_some_and(|c| c.to_string_lossy().contains("sweep-diag")) {
+                eprintln!("DIAG proc pid={pid} parent={:?} exe={:?} cmd={:?}", p.parent(), p.exe(), p.cmd());
+            }
+        }
+        let cfg = std::process::Command::new("git").args(["config", "--show-origin", "--list"]).output().unwrap();
+        for l in String::from_utf8_lossy(&cfg.stdout).lines().filter(|l| l.contains("fsmonitor") || l.contains("maintenance") || l.contains("gc.")) { eprintln!("DIAG cfg {l}"); }
         let _ = fs::remove_dir_all(&root);
         if cfg!(target_os = "macos") { panic!("DIAG done"); }
     }
