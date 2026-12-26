@@ -79,7 +79,7 @@
   </div>
   <div class="segmented" role="group" aria-label={t('history.filter')}>
     {#each triggers as name (name)}
-      <button aria-pressed={trigger === name} class:zero={entries && count(name) === 0} onclick={() => (trigger = name)}>{tr('trigger', name)}<span class="count" class:hold={!entries}>{entries ? count(name) : 0}</span></button>
+      <button aria-pressed={trigger === name} class={{ zero: entries && count(name) === 0 }} onclick={() => (trigger = name)}>{tr('trigger', name)}<span class={['count', { hold: !entries }]}>{entries ? count(name) : 0}</span></button>
     {/each}
   </div>
 </header>
@@ -89,14 +89,14 @@
 <!-- One grid for all rows, so the short columns size themselves to the longest translated value. -->
 <div class="list">
 <!-- The hidden sizers hold every value a max-content column can show, so its width does not follow the rows on screen. -->
-<div class="row col-head" class:hold={!entries?.length}>
+<div class={['row col-head', { hold: !entries?.length }]}>
   <span>{t('history.when')}{#each [10, 22] as h (h)}<span class="sizer" aria-hidden="true">{time(new Date(2000, 0, 1, h).getTime())}</span>{/each}</span><span class="trigger">{t('history.trigger')}{#each ['daemon', 'manual', 'session'] as k (k)}<span class="sizer" aria-hidden="true">{tr('trigger', k)}</span>{/each}</span><span class="action">{t('history.action')}{#each ['run_tool_cleaner', 'git_worktree_remove', 'quarantine', 'purge', 'compact_disk', 'restore', 'manual'] as k (k)}<span class="sizer" aria-hidden="true">{tr('action', k)}</span>{/each}</span><span>{t('history.item')}</span><span>{t('history.result')}</span><span class="right">{t('history.size')}{#each [88.8 * 1024 ** 3, 1023 * 1024] as b (b)}<span class="sizer" aria-hidden="true">{sizeText(b)}</span>{/each}</span><span></span>
 </div>
 {#if entries}
   {#each rows as { e, day, cont, parts, line } (e.id)}
-    {@const status = tr('status', e.status)}
+    {const status = $derived(tr('status', e.status))}
     {#if day}<h2 class="day">{day}</h2>{/if}
-    <button class="row entry hover-row" class:cont aria-expanded={open === e.id} onclick={() => (open = open === e.id ? null : e.id)}>
+    <button class={['row entry hover-row', { cont }]} aria-expanded={open === e.id} onclick={() => (open = open === e.id ? null : e.id)}>
       <!-- A run's later rows hide its time and trigger on screen only: a screen reader still names each row in full. -->
       <span class="muted" title={absolute(e.at_ms)}>{#if cont}<span class="sr-only">{time(e.at_ms)}</span>{:else}{time(e.at_ms)}{/if}</span>
       <span class="muted clip trigger">{#if cont}<span class="sr-only">{tr('trigger', e.trigger)}</span>{:else}{tr('trigger', e.trigger)}{/if}</span>

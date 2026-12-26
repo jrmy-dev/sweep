@@ -112,22 +112,22 @@
           <!-- Names the run for its buttons, whose labels are the same on every row. The id comes from the position: a run id is not guaranteed to be a valid one. -->
           <span class="clip" id="run-{i}" title={run.labels.join('\n')}>{run.labels.join(', ')}</span>
           <!-- A narrow window drops the Moved and Expires columns; their values move here, the deadline first so the age is what gets clipped. -->
-          <span class="meta clip">{t('quarantine.itemCount', { count: run.items })}<span class="narrow">{' · '}<span class:soon={run.expires_ms - Date.now() < 86_400_000} title={absolute(run.expires_ms)}>{left(run.expires_ms)}</span>{` · ${ago(run.created_ms)}`}</span></span>
+          <span class="meta clip">{t('quarantine.itemCount', { count: run.items })}<span class="narrow">{' · '}<span class={{ soon: run.expires_ms - Date.now() < 86_400_000 }} title={absolute(run.expires_ms)}>{left(run.expires_ms)}</span>{` · ${ago(run.created_ms)}`}</span></span>
         </span>
         <span class="right"><Size bytes={run.bytes} /></span>
-        <span class="exp muted" class:soon={run.expires_ms - Date.now() < 86_400_000} title={absolute(run.expires_ms)}>{left(run.expires_ms)}</span>
+        <span class={['exp muted', { soon: run.expires_ms - Date.now() < 86_400_000 }]} title={absolute(run.expires_ms)}>{left(run.expires_ms)}</span>
         <!-- Labels stay put while busy or armed: a longer one would resize the column under the pointer. -->
         <span class="actions">
           <button class="btn" aria-disabled={busy !== null} aria-busy={running(run, 'restore')} aria-describedby="run-{i}" onclick={() => restore(run)}><RotateCcw size={14} strokeWidth={1.75} aria-hidden="true" />{t('quarantine.restore')}</button>
-          <button class="btn quiet danger" class:armed={armed === run.run_id} aria-disabled={busy !== null} aria-busy={running(run, 'delete')} aria-describedby="run-{i}" onclick={(e) => remove(run, e)} onblur={() => armed === run.run_id && (armed = null)} onkeydown={(e) => {
+          <button class={['btn quiet danger', { armed: armed === run.run_id }]} aria-disabled={busy !== null} aria-busy={running(run, 'delete')} aria-describedby="run-{i}" onclick={(e) => remove(run, e)} onblur={() => armed === run.run_id && (armed = null)} onkeydown={(e) => {
             if (e.key === 'Escape') armed = null;
             // A held Enter repeats clicks past the 500 ms guard, which would confirm without a second gesture.
             else if (e.key === 'Enter' && e.repeat) e.preventDefault();
           }}>
             <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
             <span class="swap">
-              <span class:off={armed === run.run_id}>{t('quarantine.delete')}</span>
-              <span class:off={armed !== run.run_id}>{t('quarantine.confirmDelete')}</span>
+              <span class={{ off: armed === run.run_id }}>{t('quarantine.delete')}</span>
+              <span class={{ off: armed !== run.run_id }}>{t('quarantine.confirmDelete')}</span>
             </span>
           </button>
         </span>
@@ -143,7 +143,7 @@
 </div>
 
 <!-- Below the table, so the table starts where it does on the other screens; the reserved line keeps the rows still when the button arms. -->
-<p class="note" class:live={armed !== null} role="status">
+<p class={['note', { live: armed !== null }]} role="status">
   {#if armed !== null}
     <span class="warn">{t('quarantine.confirmHint')}</span>
   {:else if freed !== null}

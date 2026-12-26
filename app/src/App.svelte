@@ -112,13 +112,12 @@
 
 <svelte:window {onkeydown} />
 
-<div class="shell" class:narrow={narrow.current}>
+<div class={['shell', { narrow: narrow.current }]}>
   <nav aria-label={t('nav.sections')}>
     <div class="brand">Sweep</div>
     {#each screens as screen, i (screen.id)}
       <button
-        class="item"
-        class:on={current === screen.id}
+        class={['item', { on: current === screen.id }]}
         onclick={() => go(screen.id)}
         aria-current={current === screen.id ? 'page' : undefined}
         aria-keyshortcuts={`${mac ? 'Meta' : 'Control'}+${i + 1}`}
@@ -126,7 +125,7 @@
       >
         <screen.icon size={16} strokeWidth={1.5} />
         <!-- Kept for screen readers when collapsed: it stays the button's name. -->
-        <span class="label" class:sr-only={narrow.current}>{t(screen.name)}</span>
+        <span class={['label', { 'sr-only': narrow.current }]}>{t(screen.name)}</span>
         {#if screen.id === 'settings' && settingsDirty()}
           <i class="dirty" aria-hidden="true"></i><span class="sr-only">{t('settings.unsaved')}</span>
         {/if}
@@ -135,11 +134,11 @@
     {/each}
     <div class="foot" title={narrow.current && status ? `${freeLabel} ${sizeText(status.free_bytes)}${status.low_space_alert ? ` · ${t('nav.lowSpace')}` : ''}` : undefined}>
       {#if status}
-        <div class="col-head" class:sr-only={narrow.current}>{freeLabel}</div>
-        <div class="free" class:low={status.low_space_alert}>{sizeText(status.free_bytes)}</div>
+        <div class={['col-head', { 'sr-only': narrow.current }]}>{freeLabel}</div>
+        <div class={['free', { low: status.low_space_alert }]}>{sizeText(status.free_bytes)}</div>
         <!-- Said in words too: the red alone means nothing to a screen reader or to colour-blind eyes. -->
         {#if status.low_space_alert}
-          <div class="low-note"><TriangleAlert size={14} strokeWidth={1.75} aria-hidden="true" /><span class:sr-only={narrow.current}>{t('nav.lowSpace')}</span></div>
+          <div class="low-note"><TriangleAlert size={14} strokeWidth={1.75} aria-hidden="true" /><span class={{ 'sr-only': narrow.current }}>{t('nav.lowSpace')}</span></div>
         {/if}
       {/if}
     </div>
@@ -147,7 +146,7 @@
   <div class="content">
     <!-- Shown on every screen: a scan or clean started on Candidates keeps running after leaving it.
          A report load that may hide a full scan shows it too, late enough that a cached answer never flashes it. -->
-    {#if running() || reportLoading()}<div class="progress" class:delayed={!running()} role="progressbar" aria-label={t(running()?.kind === 'clean' ? 'candidates.cleaning' : 'candidates.scanning')}></div>{/if}
+    {#if running() || reportLoading()}<div class={['progress', { delayed: !running() }]} role="progressbar" aria-label={t(running()?.kind === 'clean' ? 'candidates.cleaning' : 'candidates.scanning')}></div>{/if}
     {#if failure()}
       <div class="alert" role="alert">
         <TriangleAlert size={14} strokeWidth={1.75} />

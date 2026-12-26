@@ -24,7 +24,7 @@
   <div class="update">
     <Download size={14} strokeWidth={1.75} aria-hidden="true" />
     <span class="text">{t('update.downloading', { version: updates.installing })}{#if os === 'windows'}{' '}<span class="muted">{t('update.windowsCloses')}</span>{/if}</span>
-    <span class="track" class:indeterminate={percent === null} role="progressbar" aria-label={t('update.downloading', { version: updates.installing })} aria-valuemin="0" aria-valuemax="100" aria-valuenow={percent ?? undefined}><span class="fill" style:width={percent === null ? null : `${percent}%`}></span></span>
+    <span class={['track', { indeterminate: percent === null }]} role="progressbar" aria-label={t('update.downloading', { version: updates.installing })} aria-valuemin="0" aria-valuemax="100" aria-valuenow={percent ?? undefined}><span class="fill" style:width={percent === null ? null : `${percent}%`}></span></span>
     {#if percentText}<span class="pct" aria-hidden="true">{percentText}</span>{/if}
   </div>
 {:else if updates.phase === 'ready'}

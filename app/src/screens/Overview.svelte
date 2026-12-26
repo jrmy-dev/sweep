@@ -75,11 +75,11 @@
     <span class="eyebrow"><Verdict verdict="safe" label={false} /> {t('overview.safeToReclaim')}</span>
     <h1>
       <!-- "Up to" only qualifies an amount: "up to 0 B" would read as a promise of space. -->
-      {#if report}{#if safe > 0}<span class="unit">{t('overview.upTo')}</span>{' '}{/if}{headline.value}<span class="unit">&nbsp;{headline.unit}</span>{:else}<span class="placeholder" class:pending={report === undefined}>–</span>{/if}
+      {#if report}{#if safe > 0}<span class="unit">{t('overview.upTo')}</span>{' '}{/if}{headline.value}<span class="unit">&nbsp;{headline.unit}</span>{:else}<span class={['placeholder', { pending: report === undefined }]}>–</span>{/if}
     </h1>
     <!-- The live region stays mounted: one inserted together with its text is often not announced. -->
     <!-- Flex only around the parts: its overflow clip would also cut the Retry button's focus ring. -->
-    <p class="muted" class:parts={report} role="status">
+    <p class={['muted', { parts: report }]} role="status">
       {#if report}
         <!-- The drawn dot is silent: the hidden separator gives a screen reader the sentence as written, where the
              bare parts would run on as "to review scanned". -->
@@ -150,8 +150,8 @@
     <!-- Keyed by position: one run writes several entries within the same millisecond. -->
     {#each history.slice(0, 5) as entry, i (i)}
       <!-- A run's later entries repeat its time and origin: hidden on screen, still read aloud per row. -->
-      {@const cont = history[i - 1]?.run_id === entry.run_id}
-      <div class="activity" class:cont>
+      {const cont = $derived(history[i - 1]?.run_id === entry.run_id)}
+      <div class={['activity', { cont }]}>
         {#if cont}
           <!-- Wrapped: `.sr-only` is absolutely positioned and would otherwise give up its grid cell. -->
           <span><span class="sr-only">{ago(entry.at_ms)}</span></span>
@@ -162,7 +162,7 @@
         {/if}
         <span class="what">{entry.label}</span>
         <!-- Only freed space stands alone as a size; anything else names its status so it cannot read as freed. -->
-        <span class="outcome" class:quiet={!freed(entry)}>
+        <span class={['outcome', { quiet: !freed(entry) }]}>
           <!-- The size comes last so every size in the column ends on the same right edge. -->
           {#if !freed(entry) || entry.bytes === 0}{tr('status', entry.status)}{/if}{#if entry.bytes > 0 && !freed(entry)}&nbsp;·&nbsp;{/if}{#if entry.bytes > 0}<Size bytes={entry.bytes} />{/if}
         </span>

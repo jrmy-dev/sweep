@@ -169,7 +169,7 @@
       {:else if report}{t('candidates.scannedAgo', { when: ago(report.scanned_at_ms) })}{/if}
     </p>
   </div>
-  <button class="btn quiet edge spin-icon" aria-disabled={busy !== null || report === undefined} aria-busy={busy === 'scan'} onclick={scan}><RefreshCw size={14} strokeWidth={1.75} aria-hidden="true" /><span class="swap"><span class:off={busy === 'scan'}>{t('candidates.scanAgain')}</span><span class:off={busy !== 'scan'}>{t('candidates.scanning')}</span></span></button>
+  <button class="btn quiet edge spin-icon" aria-disabled={busy !== null || report === undefined} aria-busy={busy === 'scan'} onclick={scan}><RefreshCw size={14} strokeWidth={1.75} aria-hidden="true" /><span class="swap"><span class={{ off: busy === 'scan' }}>{t('candidates.scanAgain')}</span><span class={{ off: busy !== 'scan' }}>{t('candidates.scanning')}</span></span></button>
 </header>
 
 {#if report}
@@ -183,7 +183,7 @@
         <span class="ai">
           {#if ai === 'ready'}
             {#if opinions.size}<span class="muted clip" title={t('candidates.aiNote')}>{t('candidates.aiNote')}</span>{/if}
-            <button class="btn" aria-disabled={busy !== null} onclick={ask}><Sparkles size={14} strokeWidth={1.75} aria-hidden="true" /><span class="swap"><span class:off={busy === 'ai'}>{t('candidates.askAi')}</span><span class:off={busy !== 'ai'}>{t('candidates.asking')}</span></span></button>
+            <button class="btn" aria-disabled={busy !== null} onclick={ask}><Sparkles size={14} strokeWidth={1.75} aria-hidden="true" /><span class="swap"><span class={{ off: busy === 'ai' }}>{t('candidates.askAi')}</span><span class={{ off: busy !== 'ai' }}>{t('candidates.asking')}</span></span></button>
           {:else if ai === 'off' || ai === 'noKey'}
             <span class="muted clip" title={t(ai === 'off' ? 'candidates.aiOff' : 'candidates.aiNoKey')}>{t(ai === 'off' ? 'candidates.aiOff' : 'candidates.aiNoKey')}</span>
             <button class="btn quiet" onclick={() => go('settings')}>{t('candidates.openSettings')}</button>
@@ -195,7 +195,7 @@
       <span class="total"><Size bytes={group.rows.reduce((n, c) => n + c.bytes, 0)} exact={group.rows.every((c) => c.exact)} /></span>
     </div>
     {#each group.rows as c, j (c.label)}
-      <div class="item hover-row" class:keep={c.verdict === 'keep'} class:static={!selectable(c) || busy !== null}>
+      <div class={['item hover-row', { keep: c.verdict === 'keep', static: !selectable(c) || busy !== null }]}>
         <!-- Only a row that can be ticked is a label: a click anywhere on it toggles the box. Notes sit outside it, so selecting their text does not. -->
         <svelte:element this={selectable(c) ? 'label' : 'div'} class="row line">
           {#if selectable(c)}
@@ -217,7 +217,7 @@
           <p class="hint"><strong>{t('candidates.byHand')}</strong> · <span lang={enLang(c.hint_text)}><Code text={msg(c.hint_text, c.action.hint)} /></span></p>
         {/if}
         {#if opinions.has(c.label)}
-          {@const o = opinions.get(c.label)}
+          {const o = $derived(opinions.get(c.label))}
           <p class="hint"><strong>{t('ai.opinion')}</strong> · <span class="leaning {o.leaning}">{t(`ai.${o.leaning}`)}</span> · {o.why}</p>
         {/if}
       </div>
@@ -239,7 +239,7 @@
       {:else if outcome}
         <!-- The result stays beside the button that produced it, not at the top of a long list.
              Status is carried by the words and the colour, never by an icon. -->
-        <span class="outcome" class:failed={result.failed > 0} title={outcome}>{outcome}</span>
+        <span class={['outcome', { failed: result.failed > 0 }]} title={outcome}>{outcome}</span>
         {#if result.quarantined_bytes}<span class="on-disk">{t('candidates.stillOnDisk')}</span>{/if}
       {:else}
         <span title={summary}>{summary}</span>
@@ -256,11 +256,11 @@
       {#if outcome && result.quarantined_bytes && busy === null}
         <button class="btn quiet" onclick={() => go('quarantine')}>{t('candidates.openQuarantine')}</button>
       {/if}
-      <button class="btn primary" class:danger={armed} class:armed aria-disabled={busy !== null || !selected.length} aria-busy={busy === 'clean'} onclick={clean} onblur={() => (armed = false)} onkeydown={(e) => {
+      <button class={['btn primary', { danger: armed, armed }]} aria-disabled={busy !== null || !selected.length} aria-busy={busy === 'clean'} onclick={clean} onblur={() => (armed = false)} onkeydown={(e) => {
         if (e.key === 'Escape') armed = false;
         // A held Enter repeats clicks past the 500 ms guard, which would confirm without a second gesture.
         else if (e.key === 'Enter' && e.repeat) e.preventDefault();
-      }}><span class="swap"><span class:off={armed}>{t('candidates.clean')}</span><span class:off={!armed}>{t('candidates.confirmClean')}</span></span></button>
+      }}><span class="swap"><span class={{ off: armed }}>{t('candidates.clean')}</span><span class={{ off: !armed }}>{t('candidates.confirmClean')}</span></span></button>
     </span>
   </footer>
 {:else if report === null}

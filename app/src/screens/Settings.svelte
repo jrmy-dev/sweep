@@ -204,7 +204,7 @@
             <p class="muted check-result" id="check-hint" role="status">{checkResult}</p>
           {/if}
         </div>
-        <button class="btn" type="button" aria-describedby="check-hint" aria-disabled={updates.checking || !updates.view?.can_install} onclick={checkNow}><span class="swap"><span class:off={updates.checking}>{t('settings.checkNow')}</span><span class:off={!updates.checking}>{t('settings.checking')}</span></span></button>
+        <button class="btn" type="button" aria-describedby="check-hint" aria-disabled={updates.checking || !updates.view?.can_install} onclick={checkNow}><span class="swap"><span class={{ off: updates.checking }}>{t('settings.checkNow')}</span><span class={{ off: !updates.checking }}>{t('settings.checking')}</span></span></button>
       </div>
       <!-- A copy that cannot update itself never checks, so the switch would do nothing. -->
       {#if !updates.view || updates.view.can_install}
@@ -225,7 +225,7 @@
         <div class="text"><span class="name" id="rules-label">{t('settings.rules')}</span><p class="muted" id="rules-hint">{t('settings.rulesHint')}</p></div>
         <div class="rule-list" role="group" aria-labelledby="rules-label" aria-describedby="rules-hint">
           {#each rules as rule (rule.name)}
-            <label class="rule" class:off={!settings.config.auto_clean}>
+            <label class={['rule', { off: !settings.config.auto_clean }]}>
               <input type="checkbox" checked={settings.config.auto_clean_rules.includes(rule.name)} disabled={!settings.config.auto_clean} onchange={() => toggleRule(rule.name)} />
               <span class="rule-text">
                 <span class="rule-name">{rule.name}</span>
@@ -279,7 +279,7 @@
   <footer class="sticky-foot">
     <div class="bar">
       <!-- Always mounted so it can fade out; hidden, its stale text is neither seen nor read. -->
-      <span role="status" class:muted={message === 'saved'} class:unsaved={message === 'unsaved'} class:shown={dirty || saved}>{#if message === 'unsaved'}{t('settings.unsaved')}{:else}<CircleCheck size={14} strokeWidth={1.75} aria-hidden="true" />{t('settings.saved')}{/if}</span>
+      <span role="status" class={{ muted: message === 'saved', unsaved: message === 'unsaved', shown: dirty || saved }}>{#if message === 'unsaved'}{t('settings.unsaved')}{:else}<CircleCheck size={14} strokeWidth={1.75} aria-hidden="true" />{t('settings.saved')}{/if}</span>
       <!-- aria-disabled rather than disabled: a disabled button drops the focus it had when Save was pressed. -->
       <button class="btn primary" type="submit" form="settings" aria-disabled={saving || !dirty} aria-busy={saving}>{t('settings.save')}</button>
     </div>
