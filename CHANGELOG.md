@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.0.0](https://github.com/jrmy-dev/sweep/compare/v0.8.0...v1.0.0) (2026-12-26)
+
+### ⚠ BREAKING CHANGES
+
+* from 1.0.0 on, the command line, the MCP tools, the rule labels and the config file follow semantic versioning: an incompatible change to any of them comes with a new major version. This release itself changes none of them.
+
+### Features
+
+* declare the command line, MCP tools and config stable ([5cc1acf](https://github.com/jrmy-dev/sweep/commit/5cc1acfae095b3bccb8a06c0328e4ab6e8bfc4f8))
+
 ## [0.8.0](https://github.com/jrmy-dev/sweep/compare/v0.7.0...v0.8.0) (2026-12-26)
 
 ### Features
