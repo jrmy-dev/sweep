@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.0.1](https://github.com/jrmy-dev/sweep/compare/v1.0.0...v1.0.1) (2026-12-26)
+
+### Bug Fixes
+
+* tell agents when to use each MCP tool and what it returns ([2cc9c58](https://github.com/jrmy-dev/sweep/commit/2cc9c582a9cf3c6e3ce6eefb56ed18c4f6e82453))
+
 ## [1.0.0](https://github.com/jrmy-dev/sweep/compare/v0.8.0...v1.0.0) (2026-12-26)
 
 ### ⚠ BREAKING CHANGES
