@@ -1316,9 +1316,12 @@ mod tests {
         let mut tool_process = std::process::Command::new("/bin/sh").arg(&script).process_group(0).spawn().unwrap();
         wait_until(true);
         let outcome = clean();
+        let alive = tool_process.try_wait();
+        let seen = tool::is_running(&program);
         tool::kill_tree(&mut tool_process);
         let running = Some(Text::new("journal.tool_running").with("tool", &program));
-        assert_eq!(outcome, Outcome::Skipped { reason: format!("{program} is running"), reason_text: running });
+        assert_eq!(outcome, Outcome::Skipped { reason: format!("{program} is running"), reason_text: running },
+            "the stand-in was alive: {alive:?}, seen running afterwards: {seen:?}");
         assert!(!marker.exists());
 
         // Same candidate once the tool is gone, with a budget of zero: the cap never blocks a cleaner.
