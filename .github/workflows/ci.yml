@@ -27,7 +27,8 @@ jobs:
         run: |
           git config --global user.name "CI"
           git config --global user.email "ci@example.com"
-      - run: cargo test --locked -p sweep-actions diag_ -- --nocapture
+      - run: for i in 1 2 3 4 5 6; do cargo test --locked -p sweep-actions --lib -- --skip diag_ 2>&1 | grep -E 'DIAG|FAILED|test result' ; done
+        shell: bash
       - run: cargo clippy --locked --all-targets -- -D warnings
       # The macOS and Linux cache paths in rules/caches.rs come from the tools' docs:
       # print what the tools on the runner report, to compare by hand. Never fails the job,
