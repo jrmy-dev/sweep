@@ -525,7 +525,7 @@ mod diag {
         fs::write(repo.join("package.json"), "{}").unwrap();
         for args in [&["init", "-q", "-b", "main"][..], &["add", "-A"], &["commit", "-q", "-m", "init"]] {
             let st = std::process::Command::new("git").arg("-C").arg(&repo)
-                .args(["-c", "user.name=s", "-c", "user.email=s@example.invalid", "-c", "commit.gpgsign=false"])
+                .args(["-c", "user.name=s", "-c", "user.email=s@example.invalid", "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false", "-c", "gc.auto=0"])
                 .args(args).status().unwrap();
             assert!(st.success());
         }
