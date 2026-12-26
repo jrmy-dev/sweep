@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.8.0](https://github.com/jrmy-dev/sweep/compare/v0.7.0...v0.8.0) (2026-12-26)
+
+### Features
+
+* confirm before cleaning items that cannot be restored ([670e5a0](https://github.com/jrmy-dev/sweep/commit/670e5a0aae1b66530f531ad6639a7df47f8ed584))
+* polish the desktop app interface ([c974580](https://github.com/jrmy-dev/sweep/commit/c97458051a26b170baf44cd1b2f4a90b8e8ba51f))
+* support macOS and Linux and update the app automatically ([e973ef9](https://github.com/jrmy-dev/sweep/commit/e973ef9bdfbea9f98a106227a9904b132b086fc8))
+* translate journal outcomes and tighten cleaning gates ([6b7d377](https://github.com/jrmy-dev/sweep/commit/6b7d377eb2187b76211453ef8d881114dcc20e33))
+
+### Bug Fixes
+
+* keep live session folders out of MCP answers ([da9b23d](https://github.com/jrmy-dev/sweep/commit/da9b23df59af37582c0a430c919942eda0bad147))
+* stop taking other npm-prefixed scripts for npm ([ff52b11](https://github.com/jrmy-dev/sweep/commit/ff52b11ee331b931f934740560cf32f307096eda))
+* use an app identifier the project owns ([20d8902](https://github.com/jrmy-dev/sweep/commit/20d8902046217184102035c4c584e80499fde81c))
+* wait briefly for a lock a starting child still holds on Unix ([778a281](https://github.com/jrmy-dev/sweep/commit/778a281ed3816d85d5827a6cc767794526087565))
+
 ## [0.7.0](https://github.com/jrmy-dev/sweep/compare/v0.6.0...v0.7.0) (2026-12-18)
 
 ### Features
