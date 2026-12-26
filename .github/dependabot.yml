@@ -29,6 +29,14 @@ updates:
       interval: weekly
     commit-message:
       prefix: chore
+    # semantic-release 26 and its v8 plugins need Node 26 in the release job; move them together, by hand.
+    ignore:
+      - dependency-name: semantic-release
+        update-types: [version-update:semver-major]
+      - dependency-name: "@semantic-release/*"
+        update-types: [version-update:semver-major]
+      - dependency-name: conventional-changelog-conventionalcommits
+        update-types: [version-update:semver-major]
     groups:
       npm-release-minor-patch:
         update-types: [minor, patch]
@@ -49,6 +57,10 @@ updates:
       interval: weekly
     commit-message:
       prefix: chore
+    # tauri-action 1.x rewrites the body of an existing release, which would wipe the notes semantic-release wrote.
+    ignore:
+      - dependency-name: tauri-apps/tauri-action
+        update-types: [version-update:semver-major]
     groups:
       actions-minor-patch:
         update-types: [minor, patch]
