@@ -9,10 +9,22 @@ use sweep_actions::{Outcome, State, cache, journal};
 use sweep_core::{ScanConfig, Verdict, disk, now_millis};
 
 const TOOLS: [(&str, &str); 4] = [
-    ("disk_status", "Free and total space on the user's main volume, and how much sweep considers safe to reclaim or in need of review."),
-    ("cleanup_candidates", "Cleanup candidates from the last scan: label, path, size, verdict (safe/review/keep) and the reason for the verdict."),
-    ("cleanup_history", "The most recent actions sweep took (manual and automatic), newest first."),
-    ("leftover_processes", "Agent runtime processes whose launcher is gone, with the memory they hold. Command lines are reduced to the program and its script. Informational only."),
+    (
+        "disk_status",
+        "Check how much disk space is left, for example before creating large caches, worktrees or builds. Returns free_bytes and total_bytes of the user's main volume, measured now, plus safe_bytes_upper_bound and review_bytes_upper_bound summed from the last saved scan, and scan_age_minutes. It never starts a scan. For the items behind those totals, call cleanup_candidates.",
+    ),
+    (
+        "cleanup_candidates",
+        "List what sweep could reclaim, from the last saved scan (it never starts one; scanned_at_ms dates it). Each candidate has kind, label, path, bytes, exact (false when bytes is an upper bound), verdict (safe, review or keep), a one-sentence reason and the action sweep would take. Use it to explain where disk space went or to suggest a cleanup; this tool cannot clean. The user previews a cleanup with `sweep clean` and runs it with `sweep clean --apply`.",
+    ),
+    (
+        "cleanup_history",
+        "Read the 50 most recent finished entries of sweep's journal, newest first: label, path, action, bytes, trigger (manual, daemon or session), outcome with its reason, and where a quarantined item now lives. Use it to tell what sweep already removed, skipped or kept and why. The user restores a quarantined run with `sweep undo`; this tool changes nothing.",
+    ),
+    (
+        "leftover_processes",
+        "List agent runtime processes (such as node or python) whose launcher is gone, read live from the process table: pid, name, memory_bytes, age_secs, a shortened command (the program and its script name only) and the reason it counts as a leftover. Use it when memory runs short after agent sessions. Informational only: neither this tool nor sweep stops a process.",
+    ),
 ];
 
 pub fn serve(state: &State, config: &ScanConfig) -> Result<()> {
@@ -47,7 +59,7 @@ fn handle(state: &State, config: &ScanConfig, request: &Value) -> Result<Value, 
                 "name": name,
                 "description": description,
                 "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
-                "annotations": { "readOnlyHint": true },
+                "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
             })).collect::<Vec<_>>()
         })),
         "tools/call" => {
