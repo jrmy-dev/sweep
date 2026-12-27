@@ -378,7 +378,14 @@ fn startup_switch(os: &str) -> (&'static str, &'static str) {
 fn human(bytes: u64) -> String {
     const GB: f64 = 1024.0 * 1024.0 * 1024.0;
     let b = bytes as f64;
-    if b >= GB { format!("{:.1} GB", b / GB) } else { format!("{:.0} MB", b / (1024.0 * 1024.0)) }
+    const MB: f64 = 1024.0 * 1024.0;
+    if b >= GB {
+        format!("{:.1} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.0} MB", b / MB)
+    } else {
+        format!("{:.0} KB", b / 1024.0)
+    }
 }
 
 /// Civil-from-days conversion, so the CLI needs no date dependency for a UTC timestamp.
@@ -407,6 +414,15 @@ mod tests {
         assert!(parse(&["--days", "3"]).is_ok());
         assert!(parse(&["--run", "1796745900318"]).is_ok());
         assert!(parse(&["--run", "1796745900318", "--days", "3"]).is_err());
+    }
+
+    #[test]
+    fn formats_sizes_under_one_megabyte_in_kilobytes() {
+        assert_eq!(super::human(0), "0 KB");
+        assert_eq!(super::human(1023), "1 KB");
+        assert_eq!(super::human(1024 * 700), "700 KB");
+        assert_eq!(super::human(1024 * 1024), "1 MB");
+        assert_eq!(super::human(3 * 1024 * 1024 * 1024 / 2), "1.5 GB");
     }
 
     #[test]
