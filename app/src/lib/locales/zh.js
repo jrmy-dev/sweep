@@ -16,6 +16,8 @@ export default {
   'error.locked': 'Sweep 已在运行（托盘或命令行）。请等它完成后再试。',
   'common.loadFailed': '无法加载此列表。',
   'common.retry': '重试',
+  'common.copy': '复制',
+  'common.copied': '已复制',
 
   'verdict.safe': '安全',
   'verdict.review': '待确认',

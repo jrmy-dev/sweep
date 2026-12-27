@@ -16,6 +16,8 @@ export default {
   'error.locked': 'O Sweep já está em execução (bandeja ou linha de comando). Tente novamente quando ele terminar.',
   'common.loadFailed': 'Não foi possível carregar esta lista.',
   'common.retry': 'Tentar novamente',
+  'common.copy': 'Copiar',
+  'common.copied': 'Copiado',
 
   'verdict.safe': 'Seguro',
   'verdict.review': 'Revisar',

@@ -17,6 +17,8 @@ export default {
   'error.locked': 'Sweep est déjà en cours (zone de notification ou ligne de commande). Réessayez quand il aura fini.',
   'common.loadFailed': 'Impossible de charger cette liste.',
   'common.retry': 'Réessayer',
+  'common.copy': 'Copier',
+  'common.copied': 'Copié',
 
   'verdict.safe': 'Sûr',
   'verdict.review': 'À vérifier',

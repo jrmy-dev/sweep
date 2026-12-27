@@ -16,6 +16,8 @@ export default {
   'error.locked': 'Sweep è già in esecuzione (area di notifica o riga di comando). Riprova quando avrà finito.',
   'common.loadFailed': 'Impossibile caricare questo elenco.',
   'common.retry': 'Riprova',
+  'common.copy': 'Copia',
+  'common.copied': 'Copiato',
 
   'verdict.safe': 'Sicuro',
   'verdict.review': 'Da verificare',

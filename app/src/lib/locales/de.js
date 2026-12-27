@@ -16,6 +16,8 @@ export default {
   'error.locked': 'Sweep läuft bereits (Infobereich oder Befehlszeile). Versuche es erneut, sobald der Durchlauf beendet ist.',
   'common.loadFailed': 'Diese Liste konnte nicht geladen werden.',
   'common.retry': 'Erneut versuchen',
+  'common.copy': 'Kopieren',
+  'common.copied': 'Kopiert',
 
   'verdict.safe': 'Sicher',
   'verdict.review': 'Prüfen',

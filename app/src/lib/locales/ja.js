@@ -16,6 +16,8 @@ export default {
   'error.locked': 'Sweep はすでに実行中です（トレイまたはコマンドライン）。終了後にもう一度お試しください。',
   'common.loadFailed': 'この一覧を読み込めませんでした。',
   'common.retry': '再試行',
+  'common.copy': 'コピー',
+  'common.copied': 'コピーしました',
 
   'verdict.safe': '安全',
   'verdict.review': '要確認',
