@@ -45,6 +45,9 @@ enum Command {
         /// Number of most recent entries to show.
         #[arg(short, long, default_value_t = 50)]
         limit: usize,
+        /// Show only the entries of this run.
+        #[arg(long, value_name = "RUN_ID")]
+        run: Option<String>,
     },
     /// Background loop: scan on a schedule, clean safe items if `auto_clean` is on, expire the quarantine.
     Daemon {
@@ -147,23 +150,12 @@ fn main() -> Result<()> {
                 human(done(false))
             );
         }
-        Command::History { json, limit } => {
-            let all = journal::read_all(&state()?)?;
-            // An intent line is only worth showing when no result followed it, i.e. after a crash.
-            let entries: Vec<Entry> = all
-                .iter()
-                .enumerate()
-                .filter(|(i, e)| {
-                    e.outcome != Outcome::Pending
-                        || !all[i + 1..].iter().any(|later| later.run_id == e.run_id && later.path == e.path)
-                })
-                .map(|(_, e)| e.clone())
-                .collect();
-            let recent = &entries[entries.len().saturating_sub(limit)..];
+        Command::History { json, limit, run } => {
+            let recent = history(&journal::read_all(&state()?)?, run.as_deref(), limit);
             if json {
-                println!("{}", serde_json::to_string_pretty(recent)?);
+                println!("{}", serde_json::to_string_pretty(&recent)?);
             } else {
-                print_entries(recent);
+                print_entries(&recent);
             }
         }
         Command::Daemon { once } => loop {
@@ -339,6 +331,22 @@ fn candidate_lines(c: &Candidate) -> String {
     lines
 }
 
+/// The journal entries `history` shows: those of `run` when given, at most the last `limit`.
+fn history(all: &[Entry], run: Option<&str>, limit: usize) -> Vec<Entry> {
+    // An intent line is only worth showing when no result followed it, i.e. after a crash.
+    let entries: Vec<Entry> = all
+        .iter()
+        .enumerate()
+        .filter(|(i, e)| {
+            e.outcome != Outcome::Pending || !all[i + 1..].iter().any(|later| later.run_id == e.run_id && later.path == e.path)
+        })
+        // Before the limit, so an older run is still found.
+        .filter(|(_, e)| run.is_none_or(|id| e.run_id == id))
+        .map(|(_, e)| e.clone())
+        .collect();
+    entries[entries.len().saturating_sub(limit)..].to_vec()
+}
+
 fn print_entries(entries: &[Entry]) {
     if entries.is_empty() {
         println!("Nothing to show.");
@@ -414,6 +422,7 @@ fn utc(ms: u64) -> String {
 #[cfg(test)]
 mod tests {
     use clap::Parser;
+    use sweep_actions::{Entry, Outcome, Trigger};
     use sweep_core::{Action, Candidate, Kind, Verdict};
 
     #[test]
@@ -423,6 +432,48 @@ mod tests {
         assert!(parse(&["--days", "3"]).is_ok());
         assert!(parse(&["--run", "1796745900318"]).is_ok());
         assert!(parse(&["--run", "1796745900318", "--days", "3"]).is_err());
+    }
+
+    #[test]
+    fn history_takes_a_run_and_a_limit() {
+        let parse = |args: &[&str]| super::Cli::try_parse_from([&["sweep", "history"], args].concat());
+        assert!(parse(&[]).is_ok());
+        assert!(parse(&["--run", "1796745900318"]).is_ok());
+        assert!(parse(&["--run", "1796745900318", "--limit", "5", "--json"]).is_ok());
+        assert!(parse(&["--run"]).is_err());
+    }
+
+    fn entry(run_id: &str, path: &str, outcome: Outcome) -> Entry {
+        Entry {
+            at_ms: 0,
+            run_id: run_id.into(),
+            trigger: Trigger::Manual,
+            label: "Cargo registry".into(),
+            path: path.into(),
+            action: "quarantine".into(),
+            bytes: 1024,
+            outcome,
+            quarantined_at: None,
+            note: None,
+        }
+    }
+
+    #[test]
+    fn history_keeps_one_run_before_the_limit_and_drops_answered_intents() {
+        let all = vec![
+            entry("1", "a", Outcome::Pending),
+            entry("1", "a", Outcome::Done),
+            entry("1", "b", Outcome::Pending),
+            entry("2", "c", Outcome::Done),
+            entry("2", "d", Outcome::Done),
+        ];
+        let paths = |entries: Vec<Entry>| entries.into_iter().map(|e| e.path.display().to_string()).collect::<Vec<_>>();
+        // The answered intent for "a" goes; the one for "b" never got a result, so it stays.
+        assert_eq!(paths(super::history(&all, Some("1"), 1)), ["b"]);
+        assert_eq!(paths(super::history(&all, Some("1"), 50)), ["a", "b"]);
+        assert_eq!(paths(super::history(&all, None, 2)), ["c", "d"]);
+        assert_eq!(paths(super::history(&all, None, 50)), ["a", "b", "c", "d"]);
+        assert!(super::history(&all, Some("3"), 50).is_empty());
     }
 
     #[test]
