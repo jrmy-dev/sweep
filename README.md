@@ -196,7 +196,7 @@ Why some items are Windows only, and other differences between systems, are in [
 | --- | --- |
 | `sweep scan [--json] [--fresh]` | Lists candidates. Read-only. Reuses a report younger than 15 minutes unless `--fresh` is given. |
 | `sweep clean [--apply] [--approve <LABEL>]...` | Plans the cleaning of every `safe` candidate, plus the `review` candidates named with `--approve`. Dry run unless `--apply` is given. Always rescans first. |
-| `sweep history [--json] [-l, --limit <N>]` | Shows the journal, manual and automatic runs alike. Default limit 50. |
+| `sweep history [--json] [-l, --limit <N>] [--run <RUN_ID>]` | Shows the journal, manual and automatic runs alike. Default limit 50. `--run` shows only that run's entries, however old. |
 | `sweep undo <RUN_ID>` | Puts back everything a run moved to quarantine. |
 | `sweep purge [--days <N>]` | Permanently deletes quarantined items older than N days (default: `quarantine_days`). This is what frees their space. |
 | `sweep purge --run <RUN_ID>` | Permanently deletes one quarantine run now, whatever its age. Cannot be combined with `--days`. |
