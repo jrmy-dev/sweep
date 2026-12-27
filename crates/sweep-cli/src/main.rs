@@ -320,15 +320,23 @@ fn state() -> Result<State> {
 
 fn print_candidates(candidates: &[Candidate]) {
     for c in candidates {
-        let verdict = match c.verdict {
-            Verdict::Safe => "safe",
-            Verdict::Review => "review",
-            Verdict::Keep => "keep",
-        };
-        let bound = if c.exact { " " } else { "≤" };
-        println!("{bound}{:>9}  {verdict:<6}  {}  —  {}", human(c.bytes), c.label, c.reason);
-        println!("{:>20}{}", "", c.path.display());
+        println!("{}", candidate_lines(c));
     }
+}
+
+fn candidate_lines(c: &Candidate) -> String {
+    let verdict = match c.verdict {
+        Verdict::Safe => "safe",
+        Verdict::Review => "review",
+        Verdict::Keep => "keep",
+    };
+    let bound = if c.exact { " " } else { "≤" };
+    let mut lines = format!("{bound}{:>9}  {verdict:<6}  {}  —  {}\n{:>20}{}", human(c.bytes), c.label, c.reason, "", c.path.display());
+    // sweep never acts on these, so the hint is the only way the user learns what to do.
+    if let Action::Manual { hint } = &c.action {
+        lines.push_str(&format!("\n{:>20}by hand: {hint}", ""));
+    }
+    lines
 }
 
 fn print_entries(entries: &[Entry]) {
@@ -406,6 +414,7 @@ fn utc(ms: u64) -> String {
 #[cfg(test)]
 mod tests {
     use clap::Parser;
+    use sweep_core::{Action, Candidate, Kind, Verdict};
 
     #[test]
     fn purge_takes_a_run_or_an_age_but_not_both() {
@@ -414,6 +423,26 @@ mod tests {
         assert!(parse(&["--days", "3"]).is_ok());
         assert!(parse(&["--run", "1796745900318"]).is_ok());
         assert!(parse(&["--run", "1796745900318", "--days", "3"]).is_err());
+    }
+
+    #[test]
+    fn prints_the_hint_under_manual_candidates_only() {
+        let candidate = |action: Action| Candidate {
+            kind: Kind::ToolCache,
+            label: "Ollama models".into(),
+            path: "/home/u/.ollama/models".into(),
+            bytes: 2 * 1024 * 1024,
+            exact: true,
+            verdict: Verdict::Review,
+            reason: "Models take long to download again.".into(),
+            action,
+            reason_text: None,
+            hint_text: None,
+        };
+        let manual = super::candidate_lines(&candidate(Action::Manual { hint: "Run `ollama list`".into() }));
+        assert_eq!(manual.lines().count(), 3);
+        assert_eq!(manual.lines().last(), Some(format!("{:>20}by hand: Run `ollama list`", "").as_str()));
+        assert_eq!(super::candidate_lines(&candidate(Action::QuarantinePath)).lines().count(), 2);
     }
 
     #[test]
