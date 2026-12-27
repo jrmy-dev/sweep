@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.1.0](https://github.com/jrmy-dev/sweep/compare/v1.0.1...v1.1.0) (2026-12-27)
+
+### Features
+
+* add --run to sweep history ([47c43f8](https://github.com/jrmy-dev/sweep/commit/47c43f8bc3b548842dd24b3a1cbde658b18050f6)), closes [#4](https://github.com/jrmy-dev/sweep/issues/4)
+* add a copy button to commands in By hand hints ([56e1263](https://github.com/jrmy-dev/sweep/commit/56e12630492f72bb811e6960932ffade03cbef0f)), closes [#7](https://github.com/jrmy-dev/sweep/issues/7)
+* print the manual hint under manual-only candidates in sweep scan ([3fec4cc](https://github.com/jrmy-dev/sweep/commit/3fec4ccf0cdf8f19f7f7a4751b430e027f823d07)), closes [#2](https://github.com/jrmy-dev/sweep/issues/2)
+* show sizes under 1 MB in KB in CLI output ([9f0da1f](https://github.com/jrmy-dev/sweep/commit/9f0da1f17c70aef6feca9cef6cf84b0c121e3f40)), closes [#3](https://github.com/jrmy-dev/sweep/issues/3)
+
 ## [1.0.1](https://github.com/jrmy-dev/sweep/compare/v1.0.0...v1.0.1) (2026-12-26)
 
 ### Bug Fixes
