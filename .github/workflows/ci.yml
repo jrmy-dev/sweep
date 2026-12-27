@@ -60,6 +60,7 @@ jobs:
           cache-dependency-path: app/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+      - run: pnpm check:locales
       - run: pnpm build
 
   shell:

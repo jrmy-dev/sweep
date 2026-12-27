@@ -8,7 +8,8 @@
     "dev": "vite",
     "build": "vite build",
     "tauri": "tauri",
-    "check": "svelte-check --fail-on-warnings"
+    "check": "svelte-check --fail-on-warnings",
+    "check:locales": "node scripts/check-locales.mjs"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.4.0",
