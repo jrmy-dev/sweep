@@ -16,6 +16,8 @@ export default {
   'error.locked': 'Sweep is already running (tray or command line). Try again when it has finished.',
   'common.loadFailed': 'Couldn’t load this list.',
   'common.retry': 'Try again',
+  'common.copy': 'Copy',
+  'common.copied': 'Copied',
 
   'verdict.safe': 'Safe',
   'verdict.review': 'Review',

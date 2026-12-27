@@ -214,7 +214,7 @@
         </svelte:element>
         {#if c.action.type === 'manual'}
           <!-- `lang` on the engine hint alone: the "By hand" label before it is always translated. -->
-          <p class="hint"><strong>{t('candidates.byHand')}</strong> · <span lang={enLang(c.hint_text)}><Code text={msg(c.hint_text, c.action.hint)} /></span></p>
+          <p class="hint"><strong>{t('candidates.byHand')}</strong> · <span lang={enLang(c.hint_text)}><Code text={msg(c.hint_text, c.action.hint)} copyable /></span></p>
         {/if}
         {#if opinions.has(c.label)}
           {const o = $derived(opinions.get(c.label))}
