@@ -194,4 +194,51 @@ mod tests {
         assert_eq!(stale_children_size(&dir, Duration::from_secs(3600)), 30);
         fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_to_an_outside_folder_is_not_counted() {
+        let root = std::env::temp_dir().join(format!("sweep-size-symlink-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (dir, outside) = (root.join("measured"), root.join("outside"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(dir.join("own.bin"), [0u8; 10]).unwrap();
+        fs::write(outside.join("big.bin"), [0u8; 1000]).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("link")).unwrap();
+
+        assert_eq!(dir_size(&dir), 10);
+        assert_eq!(stale_children_size(&dir, Duration::ZERO), 10);
+        assert_eq!(stale_files_size(&dir, Duration::ZERO), 10);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_folder_is_never_idle() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("sweep-size-unreadable-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let locked = dir.join("locked");
+        fs::create_dir_all(&locked).unwrap();
+        fs::write(dir.join("x.bin"), [0u8; 10]).unwrap();
+        fs::write(locked.join("y.bin"), [0u8; 10]).unwrap();
+        // A `now` in the future makes every entry old without touching any timestamp.
+        let later = SystemTime::now() + Duration::from_secs(7200);
+        let min_age = Duration::from_secs(3600);
+        let meta = fs::metadata(&dir).unwrap();
+        assert!(is_tree_older(&dir, &meta, later, min_age));
+
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads the folder anyway: nothing to test there.
+        let still_readable = fs::read_dir(&locked).is_ok();
+        let idle = is_tree_older(&dir, &meta, later, min_age);
+        // Restored before asserting, so a failure still leaves a fixture that can be removed.
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        if still_readable {
+            return;
+        }
+        assert!(!idle);
+    }
 }
