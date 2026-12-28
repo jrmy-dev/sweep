@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.1](https://github.com/jrmy-dev/sweep/compare/v1.2.0...v1.2.1) (2026-12-28)
+
+### Bug Fixes
+
+* publish the release only once latest.json is uploaded ([#22](https://github.com/jrmy-dev/sweep/issues/22)) ([ae60e8f](https://github.com/jrmy-dev/sweep/commit/ae60e8f71623ada2365b365bd02d1d81c4d8a341))
+
 ## [1.2.0](https://github.com/jrmy-dev/sweep/compare/v1.1.0...v1.2.0) (2026-12-28)
 
 ### Features
