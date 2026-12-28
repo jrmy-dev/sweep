@@ -34,6 +34,7 @@ const command = { type: 'run_command' };
 const worktree = { type: 'git_worktree_remove' };
 const stale = { type: 'quarantine_stale_children' };
 const whole = { type: 'quarantine_path' };
+const idle = { type: 'quarantine_stale' };
 const compact = { type: 'compact_disk' };
 const manual = (hint) => ({ type: 'manual', hint });
 
@@ -46,12 +47,13 @@ let candidates = [
   c('Docker data disk', 'C:\\Users\\dev\\AppData\\Local\\Docker\\wsl\\disk', 16.4 * GB, false, 'review', 'Virtual disk never shrinks on its own; compacting it stops Docker and its containers meanwhile, and asks for administrator rights', compact, { key: 'reason.docker_disk' }),
   c('JetBrains caches', 'C:\\Users\\dev\\AppData\\Local\\JetBrains', 12.3 * GB, false, 'review', 'Includes caches of IDE versions that may be uninstalled', manual('Remove folders of IDE versions no longer installed'), { key: 'reason.jetbrains' }, { key: 'hint.jetbrains' }),
   c('target (ledger-cli)', 'C:\\Users\\dev\\Documents\\Github\\ledger-cli\\target', 6.4 * GB, true, 'review', 'Ignored by git, in a repository with no commit or git activity for 30 days; the next build or install recreates it', whole, { key: 'reason.build_ignored', params: { count: '30' } }),
-  c('Gradle caches', 'C:\\Users\\dev\\.gradle\\caches', 5.0 * GB, true, 'review', 'Regenerable, but the next builds re-download everything', manual('Stop Gradle daemons (`gradle --stop`), then delete the `caches` folder of the Gradle user home'), { key: 'reason.gradle' }, { key: 'hint.gradle' }),
+  c('WSL disk (CanonicalGroupLimited.Ubuntu_79rhkp1fndgsc)', 'C:\\Users\\dev\\AppData\\Local\\Packages\\CanonicalGroupLimited.Ubuntu_79rhkp1fndgsc\\LocalState\\ext4.vhdx', 9.6 * GB, false, 'review', 'Holds the whole distribution and never shrinks on its own; compacting it needs the distribution stopped, and asks for administrator rights', compact, { key: 'reason.wsl' }),
+  c('Gradle caches', 'C:\\Users\\dev\\.gradle\\caches', 5.0 * GB, true, 'review', 'Regenerable, but the next builds re-download everything', idle, { key: 'reason.gradle' }),
   c('npm cache', 'C:\\Users\\dev\\AppData\\Local\\npm-cache', 4.8 * GB, false, 'review', 'Refilled on next install, but a full wipe can break an install an agent is running', command, { key: 'reason.npm' }),
   c('pnpm store', 'C:\\Users\\dev\\AppData\\Local\\pnpm\\store', 4.7 * GB, false, 'safe', 'Prune drops unlinked packages; files hard-linked into projects free nothing', command, { key: 'reason.pnpm' }),
   c('Worktree infra-deploy (infra)', 'C:\\Users\\dev\\Documents\\Github\\infra-deploy', 2.8 * GB, true, 'review', 'Ignored files that cannot be regenerated: deploy/tls/', manual('Removing this worktree deletes ignored files that exist nowhere else: deploy/tls/. Save what you need, then run: `git worktree remove "C:\\Users\\dev\\Documents\\Github\\infra-deploy"`'), { key: 'reason.wt_precious', params: { files: 'deploy/tls/' } }, { key: 'hint.wt_precious', params: { files: 'deploy/tls/', path: 'C:\\Users\\dev\\Documents\\Github\\infra-deploy' } }),
   c('node_modules (web-app)', 'C:\\Users\\dev\\Documents\\Github\\web-app\\node_modules', 1.9 * GB, true, 'review', 'Ignored by git, in a repository with no commit or git activity for 30 days; the next build or install recreates it', whole, { key: 'reason.build_ignored', params: { count: '30' } }),
-  c('Cargo registry', 'C:\\Users\\dev\\.cargo\\registry', 1.2 * GB, false, 'review', 'Regenerable, re-downloaded on next build', manual('Delete `registry/cache` and `registry/src` in the Cargo home'), { key: 'reason.cargo' }, { key: 'hint.cargo' }),
+  c('Cargo registry', 'C:\\Users\\dev\\.cargo\\registry', 1.2 * GB, true, 'review', 'Regenerable, re-downloaded on next build', idle, { key: 'reason.cargo' }),
   c('Worktree agent-a623e0 (api)', 'C:\\Users\\dev\\Documents\\Github\\api\\.claude\\worktrees\\agent-a623e0', 909 * MB, true, 'keep', 'A live Claude Code session is running in c:/users/dev/documents/github/api', worktree, { key: 'reason.live_session', params: { cwd: 'c:/users/dev/documents/github/api' } }),
   c('Temp files', 'C:\\Users\\dev\\AppData\\Local\\Temp', 779 * MB, false, 'review', 'Extracted files keep their archive dates, and installers and agent scratch folders live here', stale, { key: 'reason.temp' }),
   c('.venv (notebooks/etl)', 'C:\\Users\\dev\\Documents\\Github\\notebooks\\etl\\.venv', 612 * MB, true, 'review', 'Ignored by git, in a repository with no commit or git activity for 30 days; the next build or install recreates it', whole, { key: 'reason.build_ignored', params: { count: '30' } }),

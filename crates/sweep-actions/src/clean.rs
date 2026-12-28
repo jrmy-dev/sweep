@@ -1,10 +1,11 @@
 use std::ffi::OsString;
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use sweep_core::rules::git::git_command;
-use sweep_core::rules::{builds, worktrees};
+use sweep_core::rules::{builds, caches, worktrees};
 use sweep_core::size::dir_size;
 use sweep_core::candidate::Text;
 use sweep_core::{Action, Candidate, ScanConfig, Verdict};
@@ -167,6 +168,8 @@ fn execute(run: &mut Run, config: &ScanConfig, candidate: &Candidate, approved: 
         // Never on a verdict alone: a person decides for each directory.
         Action::QuarantinePath if approved => quarantine_path(run, config, candidate),
         Action::QuarantinePath => run.skip(candidate, "needs an explicit approval".into(), Text::new("journal.needs_approval")),
+        Action::QuarantineStale if approved => quarantine_stale(run, config, candidate, &tool::is_running),
+        Action::QuarantineStale => run.skip(candidate, "needs an explicit approval".into(), Text::new("journal.needs_approval")),
         // It stops Docker and raises an administrator prompt: only for a person who asked for
         // it by name and is there to answer, never from a background pass.
         Action::CompactDisk if approved && run.trigger == Trigger::Manual => compact::run(run, config, candidate),
@@ -280,11 +283,31 @@ fn quarantine_path(run: &mut Run, config: &ScanConfig, candidate: &Candidate) ->
     quarantine::move_into(run, candidate, candidate.path.clone(), &name, bytes)
 }
 
+/// Moves the idle entries of a tool or agent folder the user approved. `running` reads the
+/// process table: `None` when it could not be read.
+fn quarantine_stale(run: &mut Run, config: &ScanConfig, candidate: &Candidate, running: &dyn Fn(&str) -> Option<bool>) -> io::Result<()> {
+    let Some(plan) = caches::quarantine_plan(config, &candidate.label, &candidate.path) else {
+        return run.skip(candidate, "no rule covers this folder any more".into(), Text::new("journal.no_rule"));
+    };
+    for &program in plan.unless_running {
+        match running(program) {
+            Some(false) => {}
+            Some(true) => return run.skip(candidate, format!("{program} is running"), Text::new("journal.tool_running").with("tool", program)),
+            None => return run.skip(candidate, "could not read the process table".into(), Text::new("journal.no_process_table")),
+        }
+    }
+    if let Err(e) = fs::read_dir(&candidate.path) {
+        let entry = run.entry(candidate, candidate.path.clone(), 0, Outcome::failed(&e));
+        return run.record(entry);
+    }
+    quarantine::move_items(run, candidate, plan.items())
+}
+
 fn action_name(action: &Action) -> &'static str {
     match action {
         Action::RunCommand { .. } => "run_tool_cleaner",
         Action::GitWorktreeRemove { .. } => "git_worktree_remove",
-        Action::QuarantineStaleChildren { .. } | Action::QuarantinePath => "quarantine",
+        Action::QuarantineStaleChildren { .. } | Action::QuarantinePath | Action::QuarantineStale => "quarantine",
         Action::CompactDisk => "compact_disk",
         Action::Manual { .. } => "manual",
     }
@@ -367,6 +390,134 @@ mod tests {
 
         // Every result has its intent line, hence twice the entries returned.
         assert_eq!(journal::read_all(&state).unwrap().len(), 2 * (2 + 2 + 2 + purged.len()));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A scan configuration whose folders all lie under `root`.
+    fn scratch_config(root: &Path) -> ScanConfig {
+        ScanConfig {
+            os: "windows",
+            home: root.join("home"),
+            local_app_data: root.join("local"),
+            roaming_app_data: root.join("roaming"),
+            repo_roots: Vec::new(),
+            worktree_min_age: Duration::ZERO,
+            temp_min_age: Duration::ZERO,
+            transcript_min_age: Duration::ZERO,
+            build_min_age: Duration::ZERO,
+        }
+    }
+
+    fn stale_candidate(label: &str, path: PathBuf) -> Candidate {
+        Candidate { kind: Kind::ToolCache, label: label.into(), action: Action::QuarantineStale, ..candidate(path, Verdict::Review) }
+    }
+
+    #[test]
+    fn an_approved_stale_quarantine_moves_only_what_the_rule_picks_and_restores_it() {
+        let root = scratch("stale-quarantine");
+        let state = State { root: root.join("state") };
+        let config = scratch_config(&root);
+        let projects = config.home.join(".claude/projects");
+        for (relative, len) in [("proj/a.jsonl", 30), ("proj/a/subagents/b.jsonl", 20), ("proj/memory/MEMORY.md", 900), ("proj/notes.txt", 5)] {
+            let path = projects.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, vec![0u8; len]).unwrap();
+        }
+        let c = stale_candidate("Claude Code session history", projects.clone());
+
+        // Not approved: nothing moves, and the journal says why.
+        let (_, entries) = apply(&state, &config, &[&c], Trigger::Manual, &[]).unwrap();
+        assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason_text: Some(t), .. } if t.key == "journal.not_safe"));
+        assert!(projects.join("proj/a.jsonl").exists());
+
+        let (run_id, entries) = apply(&state, &config, &[&c], Trigger::Manual, &approve("Claude Code session history")).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries.iter().map(|e| e.bytes).sum::<u64>(), 50);
+        assert!(entries.iter().all(|e| e.outcome == Outcome::Done && e.action == "quarantine"));
+        // `memory` and loose files stay where they were.
+        assert!(projects.join("proj/memory/MEMORY.md").exists() && projects.join("proj/notes.txt").exists());
+        assert!(!projects.join("proj/a.jsonl").exists() && !projects.join("proj/a").exists());
+
+        let journal: Vec<Entry> = journal::read_all(&state).unwrap().into_iter().filter(|e| e.run_id == run_id).collect();
+        let outcomes: Vec<&Outcome> = journal.iter().map(|e| &e.outcome).collect();
+        assert_eq!(outcomes, [&Outcome::Pending, &Outcome::Done, &Outcome::Pending, &Outcome::Done]);
+        assert!(journal.iter().all(|e| e.label == "Claude Code session history" && e.quarantined_at.is_some()));
+
+        let restored = quarantine::restore(&state, &run_id).unwrap();
+        assert!(restored.iter().all(|e| e.outcome == Outcome::Restored));
+        assert_eq!(fs::read(projects.join("proj/a/subagents/b.jsonl")).unwrap().len(), 20);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_stale_quarantine_waits_for_its_tool_and_for_a_readable_process_table() {
+        let root = scratch("stale-gate");
+        let state = State { root: root.join("state") };
+        let config = scratch_config(&root);
+        // No environment variable moves this folder, unlike the Gradle or Cargo homes.
+        let storage = config.roaming_app_data.join("Code/User/workspaceStorage");
+        let workspace = storage.join("abc");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::write(workspace.join("state.vscdb"), [0u8; 10]).unwrap();
+        // Older than the rule's 30 days, the folder's own time included.
+        let old = std::time::SystemTime::now() - Duration::from_secs(40 * 86_400);
+        for path in [workspace.join("state.vscdb"), workspace.clone()] {
+            let mut options = fs::File::options();
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                // FILE_FLAG_BACKUP_SEMANTICS: Windows refuses to open a directory without it.
+                options.write(true).custom_flags(0x0200_0000);
+            }
+            #[cfg(not(windows))]
+            if path.is_dir() {
+                options.read(true);
+            } else {
+                options.write(true);
+            }
+            options.open(path).unwrap().set_modified(old).unwrap();
+        }
+        let c = stale_candidate("VS Code workspace storage", storage.clone());
+        let attempt = |running: &dyn Fn(&str) -> Option<bool>| {
+            let mut run = Run { budget: u64::MAX, ..Run::for_test(&state, Trigger::Manual) };
+            quarantine_stale(&mut run, &config, &c, running).unwrap();
+            run.entries
+        };
+        let skipped = |entries: &[Entry], key: &str| {
+            entries.len() == 1 && matches!(&entries[0].outcome, Outcome::Skipped { reason_text: Some(t), .. } if t.key == key)
+        };
+
+        // Gate trips: the editor is open.
+        let entries = attempt(&|program| Some(program == "code"));
+        assert!(skipped(&entries, "journal.tool_running"), "{entries:?}");
+        // Gate cannot run: an unreadable process table never reads as "not running".
+        let entries = attempt(&|_| None);
+        assert!(skipped(&entries, "journal.no_process_table"), "{entries:?}");
+        assert!(workspace.join("state.vscdb").exists());
+        let journaled = journal::read_all(&state).unwrap();
+        assert_eq!(journaled.len(), 2);
+        assert!(journaled.iter().all(|e| matches!(e.outcome, Outcome::Skipped { .. })));
+
+        let entries = attempt(&|_| Some(false));
+        assert_eq!((entries.len(), &entries[0].outcome, entries[0].bytes), (1, &Outcome::Done, 10));
+        assert!(!workspace.exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_stale_quarantine_outside_its_rule_moves_nothing() {
+        let root = scratch("stale-no-rule");
+        let state = State { root: root.join("state") };
+        let config = scratch_config(&root);
+        let elsewhere = root.join("documents");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::write(elsewhere.join("thesis.docx"), [0u8; 10]).unwrap();
+        // A report edited to point a known label at another folder.
+        let c = stale_candidate("Puppeteer browsers", elsewhere.clone());
+        let (_, entries) = apply(&state, &config, &[&c], Trigger::Manual, &approve("Puppeteer browsers")).unwrap();
+        assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason_text: Some(t), .. } if t.key == "journal.no_rule"));
+        assert!(elsewhere.join("thesis.docx").exists());
+        assert_eq!(journal::read_all(&state).unwrap().len(), 1);
         fs::remove_dir_all(&root).unwrap();
     }
 

@@ -54,11 +54,14 @@
   const selected = $derived(all.filter((c) => selectable(c) && checked(c)));
   const total = $derived(selected.reduce((n, c) => n + c.bytes, 0));
   const bounded = $derived(selected.some((c) => !c.exact));
-  const quarantines = $derived(selected.some((c) => ['quarantine_stale_children', 'quarantine_path'].includes(c.action.type)));
-  const compacts = $derived(selected.some((c) => c.action.type === 'compact_disk'));
+  const moves = ['quarantine_stale_children', 'quarantine_path', 'quarantine_stale'];
+  const quarantines = $derived(selected.some((c) => moves.includes(c.action.type)));
+  // Docker's disk is the one whose compaction stops something; a WSL distribution must be stopped by the user.
+  const compacts = $derived(selected.some((c) => c.action.type === 'compact_disk' && c.label === 'Docker data disk'));
+  const compactsWsl = $derived(selected.some((c) => c.action.type === 'compact_disk' && c.label !== 'Docker data disk'));
   // Ticked review items that nothing brings back: a tool's cleaner or Git deletes them for good. A safe
   // one is provably lossless, a quarantine is restorable and a compaction keeps every byte of data.
-  const lasting = $derived(selected.filter((c) => c.verdict === 'review' && !['quarantine_stale_children', 'quarantine_path', 'compact_disk'].includes(c.action.type)));
+  const lasting = $derived(selected.filter((c) => c.verdict === 'review' && ![...moves, 'compact_disk'].includes(c.action.type)));
   // With any of those ticked, the first press only arms the button, as Quarantine does for a deletion.
   let armed = $state(false);
   let armedAt = 0;
@@ -247,6 +250,7 @@
         {#if quarantines}<span class="on-disk" title={t('candidates.stillOnDisk')}>{t('candidates.stillOnDisk')}</span>{/if}
         <!-- Said before the button is pressed: the prompt comes minutes later, after the scan. -->
         {#if compacts}<span class="on-disk" title={t('candidates.stopsDocker')}>{t('candidates.stopsDocker')}</span>{/if}
+        {#if compactsWsl}<span class="on-disk" title={t('candidates.compactsWsl')}>{t('candidates.compactsWsl')}</span>{/if}
       {/if}
     </div>
     <span class="buttons">
