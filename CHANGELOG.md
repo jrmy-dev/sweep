@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.0](https://github.com/jrmy-dev/sweep/compare/v1.1.0...v1.2.0) (2026-12-28)
+
+### Features
+
+* scan Claude Code temp folders on macOS and Linux ([e5b6494](https://github.com/jrmy-dev/sweep/commit/e5b6494913f6a90acb19d915c33e4ab18ee2e399))
+
 ## [1.1.0](https://github.com/jrmy-dev/sweep/compare/v1.0.1...v1.1.0) (2026-12-27)
 
 ### Features
