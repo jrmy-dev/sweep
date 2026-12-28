@@ -13,8 +13,18 @@ pub fn dir_size(path: &Path) -> u64 {
 
 /// Size of the top-level entries of `path` in which nothing was modified for at least `min_age`.
 pub fn stale_children_size(path: &Path, min_age: Duration) -> u64 {
+    stale_units_size(&units(path), min_age)
+}
+
+/// The same for Claude Code's own temp folder on macOS and Linux (`claude-<uid>`), which is laid
+/// out like `claude` in the Windows temp folder.
+pub fn stale_claude_temp_size(path: &Path, min_age: Duration) -> u64 {
+    stale_units_size(&units_below(path, "claude"), min_age)
+}
+
+fn stale_units_size(units: &[PathBuf], min_age: Duration) -> u64 {
     let now = SystemTime::now();
-    units(path)
+    units
         .par_iter()
         .map(|unit| {
             let Ok(meta) = fs::symlink_metadata(unit) else { return 0 };
@@ -37,6 +47,11 @@ const PER_SESSION: &[&str] = &["claude", "claude/s"];
 /// The entries of `path` judged one by one as stale or not: its children, except that the
 /// per-session folders are replaced by their own entries.
 pub fn units(path: &Path) -> Vec<PathBuf> {
+    units_below(path, "")
+}
+
+/// `units` for a folder that sits at `relative` in the `PER_SESSION` layout.
+fn units_below(path: &Path, relative: &str) -> Vec<PathBuf> {
     fn walk(dir: &Path, relative: &str, out: &mut Vec<PathBuf>) {
         let Ok(entries) = fs::read_dir(dir) else { return };
         for entry in entries.flatten() {
@@ -51,7 +66,7 @@ pub fn units(path: &Path) -> Vec<PathBuf> {
         }
     }
     let mut out = Vec::new();
-    walk(path, "", &mut out);
+    walk(path, relative, &mut out);
     out
 }
 

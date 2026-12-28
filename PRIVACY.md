@@ -14,7 +14,7 @@ sweep is a local tool. This page says what it reads, what it stores and where, w
 
 To build a scan, sweep reads:
 
-- sizes and modification dates of files in known tool locations (package caches, agent data folders, and on Windows temp folders and virtual disks);
+- sizes and modification dates of files in known tool locations (package caches, agent data folders, Claude Code's temp folder on macOS and Linux, and on Windows temp folders and virtual disks);
 - git state of the repositories it finds: worktree list, status (including the names of ignored files), branch and commit identifiers;
 - the process table: names, command lines, working directories, memory and start times;
 - the Claude Code session registry (the `.json` entries under `~/.claude/sessions`, never the `.key` files beside them), to learn which folders have a live session;

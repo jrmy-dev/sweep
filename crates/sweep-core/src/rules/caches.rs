@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 use rayon::prelude::*;
 
 use crate::candidate::{Action, Candidate, Kind, Text, Verdict};
-use crate::size::{dir_size, is_tree_older, stale_children_size, stale_files_size};
+use crate::size::{dir_size, is_tree_older, stale_children_size, stale_claude_temp_size, stale_files_size};
 use crate::ScanConfig;
 
 /// Editors never clean the storage of workspaces that were deleted or renamed.
@@ -15,6 +15,8 @@ enum Measure {
     Whole,
     File,
     StaleChildren(Duration),
+    /// `StaleChildren` with each Claude Code session's folder judged on its own.
+    StaleClaudeTemp(Duration),
     StaleFiles(Duration),
     StaleTranscripts(Duration),
 }
@@ -132,8 +134,41 @@ fn locations(os: &str, c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) ->
     }
 }
 
-/// `env` resolves a directory override; injected so tests never mutate the process environment.
-fn rules(os: &str, c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Rule> {
+/// Claude Code's temp folder on macOS and Linux: `claude-<uid>` under its temp root. On Windows
+/// it is `%TEMP%\claude`, already measured and quarantined as part of "Temp files", so there is
+/// no rule there.
+fn claude_temp(os: &str, env: &dyn Fn(&str) -> Option<PathBuf>, uid: Option<u32>) -> Option<PathBuf> {
+    if os == "windows" {
+        return None;
+    }
+    let uid = uid?;
+    let absolute = |name: &str| env(name).filter(|p| p.is_absolute());
+    // `CLAUDE_CODE_TMPDIR` replaces the root on every OS. Without it Claude Code takes Node's
+    // `os.tmpdir()` on Linux, which follows `TMPDIR`, but `/tmp` on macOS, where `TMPDIR` is a
+    // per-user `/var/folders` path it ignores (its documented default, observed up to 2.1.352).
+    let root = absolute("CLAUDE_CODE_TMPDIR")
+        .or_else(|| if os == "macos" { None } else { absolute("TMPDIR") })
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    Some(root.join(format!("claude-{uid}")))
+}
+
+/// Claude Code names its folder after `getuid()`, which std does not expose: the owner of the
+/// home folder is the user running sweep in every usual setup. A wrong guess only points the
+/// rule at a missing folder, and the rule never acts on its own.
+#[cfg(unix)]
+fn current_uid(home: &Path) -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(home).ok().map(|meta| meta.uid())
+}
+
+#[cfg(not(unix))]
+fn current_uid(_home: &Path) -> Option<u32> {
+    None
+}
+
+/// `env` resolves a directory override and `uid` is the user's numeric id on Unix; both are
+/// injected so tests never read or mutate the real environment.
+fn rules(os: &str, c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>, uid: Option<u32>) -> Vec<Rule> {
     let (home, roaming) = (&c.home, &c.roaming_app_data);
     let at = locations(os, c, env);
     let cargo_home = env("CARGO_HOME").unwrap_or_else(|| home.join(".cargo"));
@@ -341,6 +376,21 @@ fn rules(os: &str, c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec
             action: Action::QuarantineStaleChildren { min_age_secs: c.temp_min_age.as_secs() },
         });
     }
+    if let Some(path) = claude_temp(os, env, uid) {
+        rules.push(Rule {
+            kind: Kind::AgentData,
+            label: "Claude Code temp files".into(),
+            key: "claude_temp",
+            path,
+            measure: Measure::StaleClaudeTemp(c.temp_min_age),
+            // Idle Claude Code internals beside the session folders are measured too.
+            exact: false,
+            verdict: Verdict::Review,
+            reason: "Scratch folders of Claude Code sessions idle past the temp files age; a session may have left work in one",
+            // Never moved: here a running program keeps using a file that was moved away.
+            action: manual("Delete the idle session folders while no Claude Code session is running"),
+        });
+    }
 
     rules.extend(["debug", "shell-snapshots", "paste-cache", "image-cache"].map(|name| {
         review(
@@ -413,11 +463,11 @@ fn stale_transcripts_size(projects: &Path, min_age: Duration) -> u64 {
 }
 
 pub fn scan(config: &ScanConfig) -> Vec<Candidate> {
-    scan_for(config.os, config, &env_dir)
+    scan_for(config.os, config, &env_dir, current_uid(&config.home))
 }
 
-fn scan_for(os: &str, config: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<Candidate> {
-    rules(os, config, env)
+fn scan_for(os: &str, config: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>, uid: Option<u32>) -> Vec<Candidate> {
+    rules(os, config, env, uid)
         .into_par_iter()
         .filter(|r| r.path.exists())
         .map(|r| {
@@ -425,6 +475,7 @@ fn scan_for(os: &str, config: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>
                 Measure::Whole => dir_size(&r.path),
                 Measure::File => fs::metadata(&r.path).map_or(0, |m| m.len()),
                 Measure::StaleChildren(age) => stale_children_size(&r.path, age),
+                Measure::StaleClaudeTemp(age) => stale_claude_temp_size(&r.path, age),
                 Measure::StaleFiles(age) => stale_files_size(&r.path, age),
                 Measure::StaleTranscripts(age) => stale_transcripts_size(&r.path, age),
             };
@@ -487,6 +538,9 @@ mod tests {
 
     const OSES: [&str; 3] = ["windows", "macos", "linux"];
 
+    /// A uid for the Unix rules, so that no test depends on the user running it.
+    const UID: u32 = 1000;
+
     fn no_env(_: &str) -> Option<PathBuf> {
         None
     }
@@ -504,7 +558,7 @@ mod tests {
         assert_eq!(stale_transcripts_size(&projects, Duration::from_secs(3600)), 0);
 
         for os in OSES {
-            let found = scan_for(os, &fx.config(), &no_env);
+            let found = scan_for(os, &fx.config(), &no_env, None);
             let history = found.iter().find(|c| c.label == "Claude Code session history").unwrap();
             assert_eq!(history.bytes, 120, "{os}");
             assert!(history.reason.contains("memory"));
@@ -517,20 +571,24 @@ mod tests {
     #[test]
     fn full_wipes_and_temp_are_never_safe() {
         let fx = Scratch::new("verdicts");
-        let verdict =
-            |label: &str| rules("windows", &fx.config(), &no_env).into_iter().find(|r| r.label == label).unwrap().verdict;
+        let verdict = |os: &str, label: &str| {
+            rules(os, &fx.config(), &no_env, Some(UID)).into_iter().find(|r| r.label == label).unwrap().verdict
+        };
         for label in ["npm cache", "pip cache", "Temp files"] {
-            assert_eq!(verdict(label), Verdict::Review, "{label}");
+            assert_eq!(verdict("windows", label), Verdict::Review, "{label}");
         }
         for label in ["uv cache", "pnpm store"] {
-            assert_eq!(verdict(label), Verdict::Safe, "{label}");
+            assert_eq!(verdict("windows", label), Verdict::Safe, "{label}");
+        }
+        for os in ["macos", "linux"] {
+            assert_eq!(verdict(os, "Claude Code temp files"), Verdict::Review, "{os}");
         }
     }
 
     #[test]
     fn folders_the_action_only_partly_empties_are_not_exact() {
         let fx = Scratch::new("exact");
-        let rules = rules("windows", &fx.config(), &no_env);
+        let rules = rules("windows", &fx.config(), &no_env, None);
         for label in ["npm cache", "Cargo registry"] {
             assert!(!rules.iter().find(|r| r.label == label).unwrap().exact, "{label}");
         }
@@ -547,7 +605,7 @@ mod tests {
                 .then(|| base.join(name))
         };
         for os in OSES {
-            let rules = rules(os, &fx.config(), &env);
+            let rules = rules(os, &fx.config(), &env, None);
             let path = |label: &str| rules.iter().find(|r| r.label == label).unwrap().path.clone();
             assert_eq!(path("uv cache"), base.join("UV_CACHE_DIR"), "{os}");
             assert_eq!(path("npm cache"), base.join("npm_config_cache"), "{os}");
@@ -563,7 +621,7 @@ mod tests {
             "GOCACHE" => Some(PathBuf::from("off")),
             _ => None,
         };
-        let rules = rules("linux", &fx.config(), &env);
+        let rules = rules("linux", &fx.config(), &env, None);
         let path = |label: &str| rules.iter().find(|r| r.label == label).unwrap().path.clone();
         assert_eq!(path("Android system images"), base.join("ANDROID_HOME/system-images"));
         assert_eq!(path("Go build cache"), fx.0.join("home/.cache/go-build"));
@@ -650,25 +708,106 @@ mod tests {
         fx.write("local/CrashDumps/app.dmp", 10);
         fx.write("local/Temp/old/file.txt", 10);
         let windows_only = |label: &str| ["Crash dumps", "Temp files"].contains(&label) || label.starts_with("WSL disk");
-        let found = scan_for("windows", &fx.config(), &no_env);
+        let found = scan_for("windows", &fx.config(), &no_env, Some(UID));
         assert_eq!(found.iter().filter(|c| windows_only(&c.label)).count(), 3);
+        // Claude Code's temp folder is inside "Temp files" there.
+        assert!(!rules("windows", &fx.config(), &no_env, Some(UID)).iter().any(|r| r.label == "Claude Code temp files"));
         for os in ["macos", "linux"] {
-            let labels: Vec<String> = rules(os, &fx.config(), &no_env).into_iter().map(|r| r.label).collect();
+            let labels: Vec<String> = rules(os, &fx.config(), &no_env, None).into_iter().map(|r| r.label).collect();
             assert!(!labels.iter().any(|label| windows_only(label)), "{os}: {labels:?}");
-            assert!(!scan_for(os, &fx.config(), &no_env).iter().any(|c| windows_only(&c.label)), "{os}");
+            assert!(!scan_for(os, &fx.config(), &no_env, None).iter().any(|c| windows_only(&c.label)), "{os}");
         }
     }
 
     #[test]
     fn labels_are_the_same_on_every_os() {
         let fx = Scratch::new("labels");
-        let labels = |os: &str| rules(os, &fx.config(), &no_env).into_iter().map(|r| r.label).collect::<Vec<_>>();
+        let labels =
+            |os: &str| rules(os, &fx.config(), &no_env, Some(UID)).into_iter().map(|r| r.label).collect::<Vec<_>>();
         let windows = labels("windows");
+        // The one rule that only exists on macOS and Linux keeps one spelling on both.
+        let unix_only = "Claude Code temp files";
         for os in ["macos", "linux"] {
             // Approvals and `auto_clean_rules` match labels exactly: a new spelling elsewhere would
             // be a rule nobody opted into.
-            assert!(labels(os).iter().all(|label| windows.contains(label)), "{os}");
+            let labels = labels(os);
+            assert!(labels.iter().all(|label| windows.contains(label) || label == unix_only), "{os}");
+            assert!(labels.iter().any(|label| label == unix_only), "{os}");
         }
+    }
+
+    #[test]
+    fn claude_temp_is_found_where_claude_code_puts_it() {
+        let fx = Scratch::new("claude-temp-path");
+        let base = fx.0.join("env");
+        let env = |name: &str| ["CLAUDE_CODE_TMPDIR", "TMPDIR"].contains(&name).then(|| base.join(name));
+        let tmpdir = |name: &str| (name == "TMPDIR").then(|| base.join(name));
+        let relative = |name: &str| ["CLAUDE_CODE_TMPDIR", "TMPDIR"].contains(&name).then(|| PathBuf::from("relative"));
+        let claude = |os: &str, env: &dyn Fn(&str) -> Option<PathBuf>| claude_temp(os, env, Some(UID));
+        for os in ["macos", "linux"] {
+            assert_eq!(claude(os, &env), Some(base.join("CLAUDE_CODE_TMPDIR/claude-1000")), "{os}");
+            assert_eq!(claude(os, &no_env), Some(PathBuf::from("/tmp/claude-1000")), "{os}");
+            assert_eq!(claude(os, &relative), Some(PathBuf::from("/tmp/claude-1000")), "{os}");
+            // Without a uid there is no folder name to look for.
+            assert_eq!(claude_temp(os, &env, None), None, "{os}");
+        }
+        // Linux follows `TMPDIR` like Node's `os.tmpdir()`; macOS keeps `/tmp`.
+        assert_eq!(claude("linux", &tmpdir), Some(base.join("TMPDIR/claude-1000")));
+        assert_eq!(claude("macos", &tmpdir), Some(PathBuf::from("/tmp/claude-1000")));
+        assert_eq!(claude("windows", &env), None);
+    }
+
+    #[test]
+    fn claude_temp_counts_only_ended_sessions() {
+        let fx = Scratch::new("claude-temp-size");
+        let root = fx.0.join("tmp");
+        let env = |name: &str| (name == "CLAUDE_CODE_TMPDIR").then(|| root.clone());
+        let hour = Duration::from_secs(3600);
+        let config = ScanConfig { temp_min_age: hour, ..fx.config() };
+        let find = |os: &str| scan_for(os, &config, &env, Some(UID)).into_iter().find(|c| c.label == "Claude Code temp files");
+        // A missing folder is no candidate.
+        for os in ["macos", "linux"] {
+            assert!(find(os).is_none(), "{os}");
+        }
+
+        for session in ["s/111111111111/scratchpad/a.bin", "s/222222222222/scratchpad/b.bin", "0123abcd/c.bin"] {
+            fx.write(&format!("tmp/claude-1000/{session}"), 10);
+        }
+        let old = SystemTime::now() - 2 * hour;
+        // The ended session and the older per-project folder are idle down to their folder times;
+        // the live session beside them was just written.
+        for relative in ["s/111111111111/scratchpad/a.bin", "s/111111111111/scratchpad", "s/111111111111", "0123abcd/c.bin", "0123abcd"] {
+            let path = root.join("claude-1000").join(relative);
+            let mut options = fs::File::options();
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                // FILE_FLAG_BACKUP_SEMANTICS: Windows refuses to open a directory without it.
+                options.write(true).custom_flags(0x0200_0000);
+            }
+            #[cfg(not(windows))]
+            {
+                if path.is_dir() {
+                    options.read(true);
+                } else {
+                    options.write(true);
+                }
+            }
+            options.open(path).unwrap().set_modified(old).unwrap();
+        }
+        for os in ["macos", "linux"] {
+            let found = find(os).unwrap();
+            // The live session keeps only its own folder, not the whole `s` beside it.
+            assert_eq!(found.bytes, 20, "{os}");
+            assert!(!found.exact, "{os}");
+            assert_eq!((found.verdict, found.kind), (Verdict::Review, Kind::AgentData), "{os}");
+            assert!(matches!(found.action, Action::Manual { .. }), "{os}");
+            assert_eq!(found.reason_text.as_ref().unwrap().key, "reason.claude_temp");
+            assert_eq!(found.hint_text.as_ref().unwrap().key, "hint.claude_temp");
+        }
+        let config = ScanConfig { temp_min_age: Duration::ZERO, ..fx.config() };
+        let all = scan_for("linux", &config, &env, Some(UID)).into_iter().find(|c| c.label == "Claude Code temp files").unwrap();
+        assert_eq!(all.bytes, 30);
     }
 
     #[test]
@@ -676,7 +815,7 @@ mod tests {
         let fx = Scratch::new("wsl");
         fx.write("local/Packages/Distro_abc/LocalState/ext4.vhdx", 77);
         fx.write("roaming/Code/User/workspaceStorage/old/state.vscdb", 5);
-        let found = scan_for("windows", &fx.config(), &no_env);
+        let found = scan_for("windows", &fx.config(), &no_env, None);
         let disk = found.iter().find(|c| c.label == "WSL disk (Distro_abc)").unwrap();
         assert_eq!((disk.kind, disk.bytes), (Kind::VirtualDisk, 77));
         // Freshly written storage is younger than the fixed 30-day threshold.

@@ -68,7 +68,7 @@
             <p>To build a scan, sweep looks at the following. Apart from the comparison of ignored worktree files below, it does not open your source files, documents or session transcripts.</p>
           </div>
           <dl class="rows block">
-            <div><dt>Known tool locations</dt><dd>Sizes and modification dates of files in package caches and agent data folders, and on Windows in temp folders and virtual disks.</dd></div>
+            <div><dt>Known tool locations</dt><dd>Sizes and modification dates of files in package caches and agent data folders, in Claude Code’s temp folder on macOS and Linux, and on Windows in temp folders and virtual disks.</dd></div>
             <div><dt>Git state</dt><dd>For the repositories it finds: the worktree list, status (including the names of ignored files), branch and commit identifiers.</dd></div>
             <div><dt>The process table</dt><dd>Names, command lines, working directories, memory and start times.</dd></div>
             <div><dt>The Claude Code session registry</dt><dd>Only to learn which folders have a live session. sweep reads the <code>.json</code> entries under <code>~/.claude/sessions</code>, never the <code>.key</code> files beside them.</dd></div>
