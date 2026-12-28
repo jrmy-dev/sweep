@@ -222,6 +222,8 @@ jobs:
           args: ${{ matrix.args }}
           # Merges this platform's signed packages into the release's latest.json.
           includeUpdaterJson: true
+          # The release stays a draft until the publish job: tauri-action finds a draft only when told to.
+          releaseDraft: true
 
   # Each installers job downloads latest.json, merges its platform and uploads it again,
   # so a lost or failed upload leaves a platform out. This job checks the result.
@@ -254,3 +256,21 @@ jobs:
               echo "::warning::latest.json has no signed entry for $p"
             fi
           done
+
+  # semantic-release creates the release as a draft: published at once, it would be the latest
+  # release for the quarter of an hour the builds take, with no latest.json, and every app
+  # checking for updates meanwhile would get an error. A failed build leaves the draft unpublished;
+  # re-run that job, or publish the draft by hand.
+  publish:
+    needs: [release, cli, installers, updater-manifest]
+    if: needs.release.outputs.published == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.release.outputs.version }}
+    steps:
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false --latest
