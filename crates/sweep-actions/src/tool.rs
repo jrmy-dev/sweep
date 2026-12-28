@@ -169,6 +169,16 @@ fn matches_tool(name: &OsStr, cmd: &[OsString], program: &str) -> bool {
         let stem = Path::new(name).file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
         return DOCKER_CLIENTS.contains(&stem.as_str());
     }
+    // On macOS VS Code's main process is `Electron`, known only by the bundle it runs from.
+    if program == "code" && cmd.first().and_then(|arg| arg.to_str()).is_some_and(|arg| arg.contains("/Visual Studio Code.app/")) {
+        return true;
+    }
+    // Gradle's daemon and wrapper run as `java ... <main class>`, past the first arguments.
+    if program == "gradle"
+        && cmd.iter().any(|arg| arg.to_str().is_some_and(|arg| arg.ends_with(".GradleDaemon") || arg.ends_with(".GradleWrapperMain")))
+    {
+        return true;
+    }
     let names = launchers(program);
     let names = if names.is_empty() { std::slice::from_ref(&program) } else { names };
     // npm renames itself `npm install foo` (its process title), which Linux and macOS then report
@@ -354,6 +364,16 @@ mod tests {
         assert!(!matches_tool(OsStr::new("docker-agent.exe"), &cmd(&["docker-agent", "serve"]), "docker"));
         assert!(!matches_tool(OsStr::new("wsl.exe"), &cmd(&["wsl.exe", "-d", "docker-desktop"]), "docker"));
         assert!(!matches_tool(OsStr::new("node.exe"), &cmd(&["node", "server.js"]), "npm"));
+        let daemon = cmd(&["java", "-Xmx2g", "-cp", "gradle-daemon-main.jar", "-Dfile.encoding=UTF-8", "org.gradle.launcher.daemon.bootstrap.GradleDaemon", "8.10"]);
+        assert!(matches_tool(OsStr::new("java.exe"), &daemon, "gradle"));
+        assert!(matches_tool(OsStr::new("java"), &cmd(&["java", "-cp", "gradle-wrapper.jar", "org.gradle.wrapper.GradleWrapperMain", "build"]), "gradle"));
+        assert!(matches_tool(OsStr::new("gradle"), &[], "gradle"));
+        assert!(!matches_tool(OsStr::new("java.exe"), &daemon, "cargo"));
+        assert!(!matches_tool(OsStr::new("java.exe"), &cmd(&["java", "-jar", "app.jar"]), "gradle"));
+        assert!(matches_tool(OsStr::new("Code.exe"), &[], "code"));
+        let vscode = cmd(&["/Applications/Visual Studio Code.app/Contents/MacOS/Electron"]);
+        assert!(matches_tool(OsStr::new("Electron"), &vscode, "code"));
+        assert!(!matches_tool(OsStr::new("Electron"), &cmd(&["/Applications/Slack.app/Contents/MacOS/Slack"]), "code"));
         // npm's process title, as Linux and macOS report it: the name cut to 15 bytes, one argument.
         assert!(matches_tool(OsStr::new("npm install fo"), &cmd(&["npm install foo"]), "npm"));
         assert!(matches_tool(OsStr::new("node"), &cmd(&["npm exec cowsay"]), "npm"));

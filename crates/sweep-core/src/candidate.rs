@@ -36,7 +36,12 @@ pub enum Action {
     QuarantineStaleChildren { min_age_secs: u64 },
     /// Move the candidate's own path into the quarantine as a single item.
     QuarantinePath,
-    /// Compact Docker Desktop's data disk in place. The one action that needs an administrator.
+    /// Move the idle entries of a tool or agent folder into the quarantine, never on a verdict
+    /// alone. What moves, and which running program blocks it, comes from the rule table again
+    /// (`rules::caches::quarantine_plan`), not from this report.
+    QuarantineStale,
+    /// Compact a virtual disk in place (Docker Desktop's data disk, a WSL distribution's disk).
+    /// The one action that needs an administrator.
     CompactDisk,
     Manual { hint: String },
 }

@@ -1,6 +1,7 @@
 //! The one place where sweep asks Windows for administrator rights, and the one child process
 //! not started through `sweep_core::process::command`: an elevated launch only exists as
-//! `ShellExecuteExW`. Nothing but the compaction of Docker's data disk comes through here.
+//! `ShellExecuteExW`. Nothing but the compaction of a virtual disk (Docker Desktop's data disk, a
+//! WSL distribution's disk) comes through here.
 
 use std::path::{Path, PathBuf};
 

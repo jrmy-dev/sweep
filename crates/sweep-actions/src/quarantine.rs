@@ -2,11 +2,11 @@ use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use sweep_core::Candidate;
 use sweep_core::candidate::Text;
-use sweep_core::size::{dir_size, is_reparse_point, is_tree_older, units};
+use sweep_core::size::{dir_size, is_reparse_point, stale_units};
 
 use crate::clean::{OVER_BUDGET, RETRY_AFTER_MS, Run};
 use crate::config::Config;
@@ -33,20 +33,21 @@ pub fn expiry_ms(created_ms: u64, config: &Config, under_pressure: bool) -> u64 
 /// Moves the top-level entries of the candidate older than `min_age` into this run's quarantine folder.
 /// A rename keeps the data on disk: space is only freed when the quarantine is purged.
 pub(crate) fn move_stale_children(run: &mut Run, candidate: &Candidate, min_age: Duration) -> io::Result<()> {
-    let now = SystemTime::now();
     if let Err(e) = fs::read_dir(&candidate.path) {
         let entry = run.entry(candidate, candidate.path.clone(), 0, Outcome::failed(&e));
         return run.record(entry);
     }
     // The same entries the scan measured, per-session folders included.
-    for (index, original) in units(&candidate.path).into_iter().enumerate() {
+    move_items(run, candidate, stale_units(&candidate.path, min_age))
+}
+
+/// Moves each of `items`, which the caller chose as the scan did, into this run's quarantine folder.
+pub(crate) fn move_items(run: &mut Run, candidate: &Candidate, items: Vec<PathBuf>) -> io::Result<()> {
+    for (index, original) in items.into_iter().enumerate() {
         let Ok(meta) = fs::symlink_metadata(&original) else { continue };
         // The size computation never counts links, so moving one would act on something the user
         // was not shown; it would also break whatever resolves through the link.
         if meta.file_type().is_symlink() || is_reparse_point(&meta) {
-            continue;
-        }
-        if !is_tree_older(&original, &meta, now, min_age) {
             continue;
         }
         // The journal is JSON: a name that is not valid Unicode cannot be written back exactly,

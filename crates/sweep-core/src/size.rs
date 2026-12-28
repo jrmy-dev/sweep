@@ -39,6 +39,42 @@ fn stale_units_size(units: &[PathBuf], min_age: Duration) -> u64 {
         .sum()
 }
 
+/// The `units` of `path` in which nothing was modified for at least `min_age`, links left out:
+/// the entries `stale_children_size` counts.
+pub fn stale_units(path: &Path, min_age: Duration) -> Vec<PathBuf> {
+    let now = SystemTime::now();
+    units(path)
+        .into_iter()
+        .filter(|unit| {
+            fs::symlink_metadata(unit).is_ok_and(|meta| {
+                !meta.file_type().is_symlink() && !is_reparse_point(&meta) && is_tree_older(unit, &meta, now, min_age)
+            })
+        })
+        .collect()
+}
+
+/// The largest entries below `path` holding nothing modified for at least `min_age`, at any
+/// depth: together, the files `stale_files_size` counts, in as few moves as possible.
+pub fn stale_subtrees(path: &Path, min_age: Duration) -> Vec<PathBuf> {
+    fn walk(dir: &Path, now: SystemTime, min_age: Duration, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.file_type().is_symlink() || is_reparse_point(&meta) {
+                continue;
+            }
+            if is_tree_older(&entry.path(), &meta, now, min_age) {
+                out.push(entry.path());
+            } else if meta.is_dir() {
+                walk(&entry.path(), now, min_age, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(path, SystemTime::now(), min_age, &mut out);
+    out
+}
+
 /// Folders, relative to the one being cleaned, that hold one entry per Claude Code session: a
 /// live session writes in its own all the time, so the folder as a whole is never idle and the
 /// ended sessions' entries beside it would stay forever.
@@ -171,6 +207,12 @@ mod tests {
         assert_eq!(stale_children_size(&dir, Duration::from_secs(3600)), 100);
         assert_eq!(stale_files_size(&dir, Duration::from_secs(3600)), 100);
         assert_eq!(stale_files_size(&dir, Duration::ZERO), 150);
+        // What a quarantine moves: the backdated file alone, then everything in two moves.
+        assert_eq!(stale_units(&dir, Duration::from_secs(3600)), [dir.join("x.bin")]);
+        assert_eq!(stale_subtrees(&dir, Duration::from_secs(3600)), [dir.join("x.bin")]);
+        let mut all = stale_subtrees(&dir, Duration::ZERO);
+        all.sort();
+        assert_eq!(all, [dir.join("a"), dir.join("x.bin")]);
         fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -1,6 +1,6 @@
-//! Compacting Docker Desktop's data disk. The file never shrinks on its own: what a prune frees
-//! stays inside it until `diskpart` compacts it, which only an administrator may do and only
-//! while nothing has the disk open.
+//! Compacting Docker Desktop's data disk and the disks of WSL distributions. The file never
+//! shrinks on its own: what a prune frees stays inside it until `diskpart` compacts it, which only
+//! an administrator may do and only while nothing has the disk open.
 
 use std::fs;
 use std::io;
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use sweep_core::candidate::Text;
-use sweep_core::rules::docker;
+use sweep_core::rules::{caches, docker};
 use sweep_core::size::is_reparse_point;
 use sweep_core::{Candidate, ScanConfig};
 
@@ -44,7 +44,7 @@ struct Machine {
 
 impl Machine {
     fn desktop(&self, verb: &str) -> Result<(), String> {
-        tool::run(&self.docker, &["desktop".to_owned(), verb.to_owned()], &self.cwd, DOCKER_TIMEOUT, None).map(drop).map_err(|failure| failure.error)
+        desktop(&self.docker, &self.cwd, verb)
     }
 
     /// Asks Docker Desktop's own engine, never the one the user's shell points to.
@@ -52,6 +52,12 @@ impl Machine {
         let args: Vec<String> = docker::ENGINE.iter().chain(args).map(|arg| (*arg).to_owned()).collect();
         tool::output(&self.docker, &args, &self.cwd, DOCKER_TIMEOUT, None).map_err(|failure| failure.error)
     }
+}
+
+/// `docker desktop start` or `stop`, which return once Docker Desktop has done it. `cwd` is a
+/// directory sweep owns, for the command-line client to run in.
+pub(crate) fn desktop(docker: &Path, cwd: &Path, verb: &str) -> Result<(), String> {
+    tool::run(docker, &["desktop".to_owned(), verb.to_owned()], cwd, DOCKER_TIMEOUT, None).map(drop).map_err(|failure| failure.error)
 }
 
 impl Host for Machine {
@@ -75,12 +81,7 @@ impl Host for Machine {
     }
 
     fn compact(&self, file: &Path) -> Result<(), String> {
-        let system = elevate::system_dir().ok_or("the Windows system folder could not be located")?;
-        let parameters = command_line(file, &system.join("diskpart.exe")).ok_or(UNSAFE_PATH)?;
-        match elevate::run(&system.join("cmd.exe"), &parameters)? {
-            0 => Ok(()),
-            code => Err(format!("diskpart ended with code {code}")),
-        }
+        elevated_compact(file)
     }
 
     fn start_docker(&self) -> Result<(), String> {
@@ -97,6 +98,16 @@ impl Host for Machine {
     fn start_containers(&self, ids: &[String]) -> Result<(), String> {
         let args: Vec<&str> = std::iter::once("start").chain(ids.iter().map(String::as_str)).collect();
         self.engine(&args).map(drop)
+    }
+}
+
+/// Raises the administrator prompt, then compacts `file` with diskpart.
+fn elevated_compact(file: &Path) -> Result<(), String> {
+    let system = elevate::system_dir().ok_or("the Windows system folder could not be located")?;
+    let parameters = command_line(file, &system.join("diskpart.exe")).ok_or(UNSAFE_PATH)?;
+    match elevate::run(&system.join("cmd.exe"), &parameters)? {
+        0 => Ok(()),
+        code => Err(format!("diskpart ended with code {code}")),
     }
 }
 
@@ -132,6 +143,9 @@ pub(crate) fn run(run: &mut Run, config: &ScanConfig, candidate: &Candidate) -> 
     if !cfg!(windows) {
         return run.skip(candidate, "compacting a data disk is only supported on Windows".into(), None::<Text>);
     }
+    if candidate.path != docker::data_disk(config).0 {
+        return compact_wsl(run, config, candidate, &is_released, &elevated_compact);
+    }
     let Some(docker) = run.resolve("docker") else {
         return run.skip(candidate, "docker was not found on PATH".into(), Text::new("journal.not_on_path").with("tool", "docker"));
     };
@@ -159,13 +173,15 @@ pub(crate) fn compact(run: &mut Run, config: &ScanConfig, candidate: &Candidate,
     let Some(was_running) = host.docker_running() else {
         return run.skip(candidate, "could not read the process table".into(), Text::new("journal.no_process_table"));
     };
+    // Docker that this run started for its prunes was stopped before: it stays stopped after.
+    let bring_back = was_running && !run.started_docker;
     // Listed before anything stops; `None` when Docker would not say.
-    let containers = if was_running && restart { host.running_containers() } else { Some(Vec::new()) };
+    let containers = if bring_back && restart { host.running_containers() } else { Some(Vec::new()) };
     let size = |file: &Path| fs::metadata(file).map_or(0, |meta| meta.len());
     let before = size(&file);
 
     let mut entry = run.entry(candidate, file.clone(), 0, Outcome::Pending);
-    entry.note = was_running.then(|| "Docker Desktop is stopped meanwhile: start it again if this run never finished".into());
+    entry.note = bring_back.then(|| "Docker Desktop is stopped meanwhile: start it again if this run never finished".into());
     journal::append(run.state, &entry)?;
 
     let compacted = (|| -> Result<(), (String, Option<Text>)> {
@@ -181,13 +197,12 @@ pub(crate) fn compact(run: &mut Run, config: &ScanConfig, candidate: &Candidate,
         host.compact(&file).map_err(|error| (error, None))
     })();
     // Docker comes back whatever happened, a declined prompt included.
-    let restarted = if was_running { host.start_docker() } else { Ok(()) };
+    let restarted = if bring_back { host.start_docker() } else { Ok(()) };
 
     // Measured rather than trusted: how much comes back depends on what Docker discarded inside.
     entry.bytes = before.saturating_sub(size(&file));
     // diskpart fed through a pipe does not reliably report a failure: an unchanged file says more.
-    let unchanged = (compacted.is_ok() && entry.bytes == 0)
-        .then(|| "the file did not shrink: nothing was left to hand back, or diskpart could not compact it".to_owned());
+    let unchanged = (compacted.is_ok() && entry.bytes == 0).then(|| UNCHANGED.to_owned());
     let left_stopped = match (&restarted, containers) {
         // Without Docker there is nothing to start them in; the note below says so.
         (Err(_), _) => None,
@@ -201,6 +216,46 @@ pub(crate) fn compact(run: &mut Run, config: &ScanConfig, candidate: &Candidate,
     entry.outcome = match compacted {
         Ok(()) => Outcome::Done,
         Err((error, error_text)) => Outcome::Failed { error, error_text },
+    };
+    run.record(entry)
+}
+
+const UNCHANGED: &str = "the file did not shrink: nothing was left to hand back, or diskpart could not compact it";
+
+const WSL_IN_USE: &str = "the disk is in use: stop the distribution (`wsl --terminate <name>`), wait a minute, then try again";
+
+/// Compacts the disk of a WSL distribution. sweep never stops a distribution itself: one that
+/// runs holds its disk, and the run says so. `released` and `compact` stand in for the disk's
+/// state and the elevated diskpart in tests.
+pub(crate) fn compact_wsl(
+    run: &mut Run,
+    config: &ScanConfig,
+    candidate: &Candidate,
+    released: &dyn Fn(&Path) -> bool,
+    compact: &dyn Fn(&Path) -> Result<(), String>,
+) -> io::Result<()> {
+    // Worked out again rather than taken from the candidate, which comes from a report on disk.
+    let found = caches::wsl_disk_paths(config).into_iter().find(|disk| *disk == candidate.path);
+    let Some(file) = found.filter(|file| fs::symlink_metadata(file).is_ok_and(|meta| meta.is_file() && !is_reparse_point(&meta))) else {
+        return run.skip(candidate, "not the disk of a WSL distribution".into(), Text::new("journal.not_wsl_disk"));
+    };
+    let file = &file;
+    if command_line(file, Path::new("diskpart.exe")).is_none() {
+        return run.skip(candidate, UNSAFE_PATH.into(), Text::new("journal.unsafe_disk_path"));
+    }
+    if !released(file) {
+        return run.skip(candidate, WSL_IN_USE.into(), Text::new("journal.wsl_disk_in_use"));
+    }
+    let size = |file: &Path| fs::metadata(file).map_or(0, |meta| meta.len());
+    let before = size(file);
+    let mut entry = run.entry(candidate, file.clone(), 0, Outcome::Pending);
+    journal::append(run.state, &entry)?;
+    let compacted = compact(file);
+    entry.bytes = before.saturating_sub(size(file));
+    entry.note = (compacted.is_ok() && entry.bytes == 0).then(|| UNCHANGED.to_owned());
+    entry.outcome = match compacted {
+        Ok(()) => Outcome::Done,
+        Err(error) => Outcome::Failed { error, error_text: None },
     };
     run.record(entry)
 }
@@ -336,8 +391,85 @@ mod tests {
         }
     }
 
+    /// A WSL distribution's disk of 1000 bytes in the fixture's `LOCALAPPDATA`, with its candidate.
+    fn wsl_disk(fx: &Fixture) -> (ScanConfig, Candidate) {
+        let config = ScanConfig { os: "windows", ..fx.config.clone() };
+        // Written with `/`, as a report edited by hand could be: the compaction must use the
+        // path it worked out itself.
+        let file = config.local_app_data.join("Packages/Distro_abc/LocalState/ext4.vhdx");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, [0u8; 1000]).unwrap();
+        let candidate = Candidate { label: "WSL disk (Distro_abc)".into(), path: file, ..fx.candidate.clone() };
+        (config, candidate)
+    }
+
+    #[test]
+    fn a_path_that_is_no_wsl_disk_is_never_compacted() {
+        let fx = Fixture::new("wsl-unknown");
+        let (config, wsl) = wsl_disk(&fx);
+        let compacted = RefCell::new(false);
+        let compact = |_: &Path| {
+            *compacted.borrow_mut() = true;
+            Ok(())
+        };
+        // A report edited to point at another file, and a disk of a system with no Store distributions.
+        let elsewhere = Candidate { path: fx.root.join("other.vhdx"), ..wsl.clone() };
+        fs::write(&elsewhere.path, [0u8; 10]).unwrap();
+        for (config, candidate) in [(&config, &elsewhere), (&ScanConfig { os: "linux", ..config.clone() }, &wsl)] {
+            let mut run = Run::for_test(&fx.state, Trigger::Manual);
+            compact_wsl(&mut run, config, candidate, &|_| true, &compact).unwrap();
+            assert!(matches!(&run.entries[0].outcome, Outcome::Skipped { reason_text: Some(t), .. } if t.key == "journal.not_wsl_disk"));
+        }
+        assert!(!*compacted.borrow());
+        assert_eq!(fx.journal().len(), 2);
+    }
+
     // The flows below need a disk path that `command_line` takes, and it takes no `/`: the
     // fixture's path only passes on Windows, the one OS where a compaction can run.
+    #[cfg(windows)]
+    #[test]
+    fn a_docker_this_run_started_for_its_prunes_is_left_stopped() {
+        let fx = Fixture::new("started-here");
+        let host = Fake::working();
+        let mut run = Run::for_test(&fx.state, Trigger::Manual);
+        run.started_docker = true;
+        compact(&mut run, &fx.config, &fx.candidate, &host, true).unwrap();
+        // Stopped for the compaction, never started again, and no container list taken or restarted.
+        assert_eq!(*host.steps.borrow(), ["stop", "wait", "compact"]);
+        assert_eq!((&run.entries[0].outcome, run.entries[0].bytes), (&Outcome::Done, 600));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_wsl_disk_is_compacted_only_once_its_distribution_let_go_of_it() {
+        let fx = Fixture::new("wsl");
+        let (config, candidate) = wsl_disk(&fx);
+        let halve = |file: &Path| fs::write(file, [0u8; 500]).map_err(|e| e.to_string());
+        let attempt = |released: bool, compact: &dyn Fn(&Path) -> Result<(), String>| {
+            let mut run = Run::for_test(&fx.state, Trigger::Manual);
+            compact_wsl(&mut run, &config, &candidate, &|_| released, compact).unwrap();
+            run.entries.remove(0)
+        };
+
+        // Gate trips: the distribution still runs. Nothing is compacted, nor stopped for the user.
+        let held = attempt(false, &|_| panic!("compacted a disk in use"));
+        assert!(matches!(&held.outcome, Outcome::Skipped { reason_text: Some(t), .. } if t.key == "journal.wsl_disk_in_use"));
+        // The prompt declined: a failure with the size unchanged.
+        let declined = attempt(true, &|_| Err("the administrator prompt was declined".into()));
+        assert_eq!((&declined.outcome, declined.bytes), (&Outcome::Failed { error: "the administrator prompt was declined".into(), error_text: None }, 0));
+        let done = attempt(true, &halve);
+        assert_eq!((&done.outcome, done.bytes, done.path.clone()), (&Outcome::Done, 500, candidate.path.clone()));
+        // Nothing left to hand back is said, not hidden behind a success of zero bytes.
+        let unchanged = attempt(true, &|_| Ok(()));
+        assert_eq!((&unchanged.outcome, unchanged.note.as_deref()), (&Outcome::Done, Some(UNCHANGED)));
+
+        // Write-ahead: every compaction that started has its intent before its result.
+        let outcomes = fx.journal();
+        assert!(matches!(outcomes[0], Outcome::Skipped { .. }));
+        assert_eq!(&outcomes[1..3], [Outcome::Pending, declined.outcome.clone()]);
+        assert_eq!(&outcomes[3..], [Outcome::Pending, Outcome::Done, Outcome::Pending, Outcome::Done]);
+    }
+
     #[cfg(windows)]
     #[test]
     fn stops_docker_compacts_and_starts_it_again_with_the_measured_gain() {

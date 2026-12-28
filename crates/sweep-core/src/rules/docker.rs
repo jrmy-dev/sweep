@@ -48,8 +48,11 @@ pub fn scan(config: &ScanConfig) -> Vec<Candidate> {
     candidates(&disk, df().as_deref().and_then(parse_df))
 }
 
-/// `reclaimable` is `None` when Docker could not be asked: only the disk itself is reported then.
+/// `reclaimable` is `None` when Docker could not be asked, usually because it is stopped. The
+/// prunes are offered all the same, unmeasured: compacting the disk only hands back what was
+/// freed inside it, and an approved prune starts Docker Desktop in a run a person started.
 fn candidates(disk: &Path, reclaimable: Option<Reclaimable>) -> Vec<Candidate> {
+    let known = reclaimable.is_some();
     let Reclaimable { images, build_cache } = reclaimable.unwrap_or_default();
     let prune = |label: &str, key: &str, bytes: u64, reason: &str, args: &[&str]| Candidate {
         kind: Kind::VirtualDisk,
@@ -65,38 +68,62 @@ fn candidates(disk: &Path, reclaimable: Option<Reclaimable>) -> Vec<Candidate> {
         hint_text: None,
         action: Action::RunCommand { program: "docker".into(), args: ENGINE.iter().chain(args).map(|arg| (*arg).into()).collect() },
     };
-    vec![
-        // Never `docker system prune`: that also drops stopped containers and what they hold.
-        // Neither command below touches a container or a volume.
-        prune(
-            "Docker unused images",
-            "reason.docker_images",
-            images,
-            "No container uses these images; locally built ones must be rebuilt, and the space returns to Windows only once the data disk is compacted",
-            &["image", "prune", "--all", "--force"],
-        ),
-        prune(
-            "Docker build cache",
-            "reason.docker_build_cache",
-            build_cache,
-            "Build cache no build is using; the next builds start slower, and the space returns to Windows only once the data disk is compacted",
-            &["builder", "prune", "--force"],
-        ),
-        Candidate {
-            kind: Kind::VirtualDisk,
-            label: "Docker data disk".into(),
-            path: disk.to_path_buf(),
-            // The rest of the file, so that the three rows add up to its size and no more.
-            bytes: dir_size(disk).saturating_sub(images.saturating_add(build_cache)),
-            exact: false,
-            verdict: Verdict::Review,
-            reason: "Virtual disk never shrinks on its own; compacting it stops Docker and its containers meanwhile, and asks for administrator rights".into(),
-            reason_text: Some(Text::new("reason.docker_disk")),
-            hint_text: None,
-            action: Action::CompactDisk,
-        },
-    ]
+    let (images_row, cache_row) = if known {
+        (
+            prune(
+                "Docker unused images",
+                "reason.docker_images",
+                images,
+                "No container uses these images; locally built ones must be rebuilt, and the space returns to Windows only once the data disk is compacted",
+                IMAGE_PRUNE,
+            ),
+            prune(
+                "Docker build cache",
+                "reason.docker_build_cache",
+                build_cache,
+                "Build cache no build is using; the next builds start slower, and the space returns to Windows only once the data disk is compacted",
+                BUILDER_PRUNE,
+            ),
+        )
+    } else {
+        (
+            prune(
+                "Docker unused images",
+                "reason.docker_images_unknown",
+                0,
+                "Docker is not running, so its unused images could not be measured; approving starts Docker Desktop to prune them before the data disk is compacted",
+                IMAGE_PRUNE,
+            ),
+            prune(
+                "Docker build cache",
+                "reason.docker_build_cache_unknown",
+                0,
+                "Docker is not running, so its build cache could not be measured; approving starts Docker Desktop to prune it before the data disk is compacted",
+                BUILDER_PRUNE,
+            ),
+        )
+    };
+    let disk_row = Candidate {
+        kind: Kind::VirtualDisk,
+        label: "Docker data disk".into(),
+        path: disk.to_path_buf(),
+        // The rest of the file, so that the three rows add up to its size and no more.
+        bytes: dir_size(disk).saturating_sub(images.saturating_add(build_cache)),
+        exact: false,
+        verdict: Verdict::Review,
+        reason: "Virtual disk never shrinks on its own, and compacting only hands back what was already freed inside it; it stops Docker and its containers meanwhile, and asks for administrator rights".into(),
+        reason_text: Some(Text::new("reason.docker_disk")),
+        hint_text: None,
+        action: Action::CompactDisk,
+    };
+    // A measured prune with nothing to drop is no candidate; an unmeasured one stays on offer.
+    [images_row, cache_row, disk_row].into_iter().filter(|c| c.bytes > 0 || (!known && c.action != Action::CompactDisk)).collect()
 }
+
+// Never `docker system prune`: that also drops stopped containers and what they hold.
+// Neither command touches a container or a volume.
+const IMAGE_PRUNE: &[&str] = &["image", "prune", "--all", "--force"];
+const BUILDER_PRUNE: &[&str] = &["builder", "prune", "--force"];
 
 /// The answer of `docker system df`, or `None` when Docker is missing, stopped or too slow.
 /// The command only reads, and a stopped engine stays stopped.
@@ -238,14 +265,28 @@ mod tests {
     }
 
     #[test]
-    fn a_docker_that_cannot_be_asked_leaves_only_the_disk() {
+    fn a_stopped_docker_still_offers_its_prunes_unmeasured() {
         let disk = Disk::new("silent");
         let found = candidates(&disk.0, None);
-        let sizes: Vec<(&str, u64)> = found.iter().map(|c| (c.label.as_str(), c.bytes)).collect();
-        // The scan drops the empty rows; nothing here can be approved.
-        assert_eq!(sizes, [("Docker unused images", 0), ("Docker build cache", 0), ("Docker data disk", 1000)]);
-        // More reported than the file holds: the rest is zero, not a wrapped number.
-        assert_eq!(candidates(&disk.0, Some(Reclaimable { images: u64::MAX, build_cache: 5 }))[2].bytes, 0);
+        let sizes: Vec<(&str, u64, &str)> =
+            found.iter().map(|c| (c.label.as_str(), c.bytes, c.reason_text.as_ref().unwrap().key.as_str())).collect();
+        // Compacting alone would hand back nothing that Docker did not free inside the disk first.
+        assert_eq!(
+            sizes,
+            [
+                ("Docker unused images", 0, "reason.docker_images_unknown"),
+                ("Docker build cache", 0, "reason.docker_build_cache_unknown"),
+                ("Docker data disk", 1000, "reason.docker_disk"),
+            ]
+        );
+        assert!(found.iter().all(|c| c.verdict == Verdict::Review));
+        assert!(found[2].reason.contains("already freed inside"));
+        // Measured with nothing to drop: no prune row. More reported than the file holds: the
+        // rest is zero, not a wrapped number, and the empty disk row goes too.
+        let nothing = candidates(&disk.0, Some(Reclaimable::default()));
+        assert_eq!(nothing.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["Docker data disk"]);
+        let full = candidates(&disk.0, Some(Reclaimable { images: u64::MAX, build_cache: 5 }));
+        assert!(!full.iter().any(|c| c.label == "Docker data disk"));
     }
 
     #[test]

@@ -5,7 +5,9 @@ use std::time::{Duration, SystemTime};
 use rayon::prelude::*;
 
 use crate::candidate::{Action, Candidate, Kind, Text, Verdict};
-use crate::size::{dir_size, is_tree_older, stale_children_size, stale_claude_temp_size, stale_files_size};
+use crate::size::{
+    dir_size, is_reparse_point, is_tree_older, stale_children_size, stale_claude_temp_size, stale_files_size, stale_subtrees, stale_units,
+};
 use crate::ScanConfig;
 
 /// Editors never clean the storage of workspaces that were deleted or renamed.
@@ -19,6 +21,8 @@ enum Measure {
     StaleClaudeTemp(Duration),
     StaleFiles(Duration),
     StaleTranscripts(Duration),
+    /// Only these entries of the folder, by name.
+    Named(&'static [&'static str]),
 }
 
 struct Rule {
@@ -32,6 +36,8 @@ struct Rule {
     verdict: Verdict,
     reason: &'static str,
     action: Action,
+    /// For `QuarantineStale`: programs whose running process blocks the move.
+    unless_running: &'static [&'static str],
 }
 
 fn run(program: &str, args: &[&str]) -> Action {
@@ -53,11 +59,24 @@ fn rule(
     reason: &'static str,
     action: Action,
 ) -> Rule {
-    Rule { kind, label: label.into(), key, path, measure: Measure::Whole, exact, verdict, reason, action }
+    Rule { kind, label: label.into(), key, path, measure: Measure::Whole, exact, verdict, reason, action, unless_running: &[] }
 }
 
 fn review(kind: Kind, label: &str, key: &'static str, path: PathBuf, reason: &'static str, hint: &str) -> Rule {
     rule(kind, label, key, path, true, Verdict::Review, reason, manual(hint))
+}
+
+/// A folder whose entries chosen by `measure` an approval moves into the quarantine.
+fn stale(
+    kind: Kind,
+    label: &str,
+    key: &'static str,
+    path: PathBuf,
+    measure: Measure,
+    reason: &'static str,
+    unless_running: &'static [&'static str],
+) -> Rule {
+    Rule { measure, unless_running, ..rule(kind, label, key, path, true, Verdict::Review, reason, Action::QuarantineStale) }
 }
 
 fn env_dir(name: &str) -> Option<PathBuf> {
@@ -216,24 +235,25 @@ fn rules(os: &str, c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>, uid: O
             "Refilled on next install, but a full wipe can break an install an agent is running",
             run("pip", &["cache", "purge"]),
         ),
-        review(
+        // A Gradle daemon stays up for hours after a build and works in these caches.
+        stale(
             Kind::ToolCache,
             "Gradle caches",
             "gradle",
             gradle_home.join("caches"),
+            Measure::StaleChildren(Duration::ZERO),
             "Regenerable, but the next builds re-download everything",
-            "Stop Gradle daemons (`gradle --stop`), then delete the `caches` folder of the Gradle user home",
+            &["gradle"],
         ),
-        rule(
+        // `registry/index` stays: it is small, and Cargo rebuilds it slowly.
+        stale(
             Kind::ToolCache,
             "Cargo registry",
             "cargo",
             cargo_home.join("registry"),
-            // Measured with `registry/index`, which the hint leaves in place.
-            false,
-            Verdict::Review,
+            Measure::Named(&["cache", "src"]),
             "Regenerable, re-downloaded on next build",
-            manual("Delete `registry/cache` and `registry/src` in the Cargo home"),
+            &["cargo"],
         ),
         rule(
             Kind::ToolCache,
@@ -245,21 +265,24 @@ fn rules(os: &str, c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>, uid: O
             "Includes caches of IDE versions that may be uninstalled",
             manual("Remove folders of IDE versions no longer installed"),
         ),
-        review(
+        // Moved rather than `npx playwright uninstall`, which may download Playwright to run.
+        stale(
             Kind::ToolCache,
             "Playwright browsers",
             "playwright",
             at.playwright,
+            Measure::StaleChildren(Duration::ZERO),
             "Browser builds, re-downloaded by `npx playwright install`",
-            "Run `npx playwright uninstall --all`",
+            &[],
         ),
-        review(
+        stale(
             Kind::ToolCache,
             "Puppeteer browsers",
             "puppeteer",
             home.join(".cache/puppeteer"),
+            Measure::StaleChildren(Duration::ZERO),
             "Browser builds, re-downloaded on the next Puppeteer install",
-            "Delete the folder, then run `npx puppeteer browsers install` in projects that still need it",
+            &[],
         ),
         review(
             Kind::ToolCache,
@@ -277,29 +300,36 @@ fn rules(os: &str, c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>, uid: O
             "Local models; each one must be pulled again after removal",
             "Run `ollama list`, then `ollama rm <model>` for the ones no longer used",
         ),
-        review(
+        rule(
             Kind::ToolCache,
             "Bun install cache",
             "bun",
             home.join(".bun/install/cache"),
+            true,
+            Verdict::Review,
             "Download cache, refilled on next install",
-            "Run `bun pm cache rm`",
+            run("bun", &["pm", "cache", "rm"]),
         ),
-        review(
+        rule(
             Kind::ToolCache,
             "NuGet packages",
             "nuget",
             home.join(".nuget/packages"),
+            true,
+            Verdict::Review,
             "Restored on the next build of every .NET project",
-            "Run `dotnet nuget locals global-packages --clear`",
+            run("dotnet", &["nuget", "locals", "global-packages", "--clear"]),
         ),
-        review(
+        rule(
             Kind::ToolCache,
             "Go build cache",
             "go",
             at.go,
+            // The fuzzing corpus in `fuzz` is measured too, but only `-fuzzcache` removes it.
+            false,
+            Verdict::Review,
             "Regenerable, the next Go builds start cold",
-            "Run `go clean -cache`",
+            run("go", &["clean", "-cache"]),
         ),
         review(
             Kind::ToolCache,
@@ -336,10 +366,9 @@ fn rules(os: &str, c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>, uid: O
             exact: true,
             verdict: Verdict::Review,
             reason: "Transcripts untouched past the retention; deleting loses resume. `memory` folders are never counted",
-            // Not a quarantine of stale children: that would move whole projects, memory included.
-            action: manual(
-                "In each project folder delete only stale `*.jsonl` files and their session folders; never touch `memory`",
-            ),
+            // Each transcript and session folder on its own: a project folder holds `memory` too.
+            action: Action::QuarantineStale,
+            unless_running: &[],
         },
         Rule {
             kind: Kind::AgentData,
@@ -350,17 +379,19 @@ fn rules(os: &str, c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>, uid: O
             exact: true,
             verdict: Verdict::Review,
             reason: "Rollout files untouched past the retention; deleting loses resume",
-            action: manual("Delete the oldest year/month folders"),
+            action: Action::QuarantineStale,
+            unless_running: &[],
         },
     ];
     if let Some(path) = at.crash_dumps {
-        rules.push(review(
+        rules.push(stale(
             Kind::Temp,
             "Crash dumps",
             "crash_dumps",
             path,
+            Measure::StaleChildren(Duration::ZERO),
             "Memory dumps of crashed programs, only useful for debugging those crashes",
-            "Delete the `.dmp` files once no crash is being investigated",
+            &[],
         ));
     }
     if let Some(path) = at.temp {
@@ -374,6 +405,7 @@ fn rules(os: &str, c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>, uid: O
             verdict: Verdict::Review,
             reason: "Extracted files keep their archive dates, and installers and agent scratch folders live here",
             action: Action::QuarantineStaleChildren { min_age_secs: c.temp_min_age.as_secs() },
+            unless_running: &[],
         });
     }
     if let Some(path) = claude_temp(os, env, uid) {
@@ -389,29 +421,44 @@ fn rules(os: &str, c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>, uid: O
             reason: "Scratch folders of Claude Code sessions idle past the temp files age; a session may have left work in one",
             // Never moved: here a running program keeps using a file that was moved away.
             action: manual("Delete the idle session folders while no Claude Code session is running"),
+            unless_running: &[],
         });
     }
 
-    rules.extend(["debug", "shell-snapshots", "paste-cache", "image-cache"].map(|name| {
-        review(
+    // Only entries idle past the temp files age: a running session keeps writing its own, and
+    // Windows refuses to move one it holds open.
+    rules.extend(["debug", "paste-cache", "image-cache"].map(|name| {
+        stale(
             Kind::AgentData,
             &format!("Claude Code {name}"),
             "claude_data",
             home.join(".claude").join(name),
+            Measure::StaleChildren(c.temp_min_age),
             "Regenerable Claude Code data, not needed to resume sessions",
-            "Delete the folder contents while no Claude Code session is running",
+            &[],
         )
     }));
-    rules.extend([("VS Code", "Code"), ("Cursor", "Cursor")].map(|(editor, dir)| Rule {
-        kind: Kind::ToolCache,
-        label: format!("{editor} workspace storage"),
-        key: "workspace_storage",
-        path: roaming.join(dir).join("User/workspaceStorage"),
-        measure: Measure::StaleChildren(WORKSPACE_STORAGE_MIN_AGE),
-        exact: true,
-        verdict: Verdict::Review,
-        reason: "Per-workspace extension state untouched for 30 days; may hold unsaved chat or editor history",
-        action: manual("Close the editor, then delete the workspace folders not modified in the last 30 days"),
+    // A session sources its snapshot before every shell command for as long as it runs, however
+    // old the file is: moving one would break a long-running session's shell.
+    rules.push(review(
+        Kind::AgentData,
+        "Claude Code shell-snapshots",
+        "claude_data",
+        home.join(".claude/shell-snapshots"),
+        "Regenerable Claude Code data, not needed to resume sessions",
+        "Delete the folder contents while no Claude Code session is running",
+    ));
+    let editors: [(&str, &str, &'static [&'static str]); 2] = [("VS Code", "Code", &["code"]), ("Cursor", "Cursor", &["cursor"])];
+    rules.extend(editors.map(|(editor, dir, process)| {
+        stale(
+            Kind::ToolCache,
+            &format!("{editor} workspace storage"),
+            "workspace_storage",
+            roaming.join(dir).join("User/workspaceStorage"),
+            Measure::StaleChildren(WORKSPACE_STORAGE_MIN_AGE),
+            "Per-workspace extension state untouched for 30 days; may hold unsaved chat or editor history",
+            process,
+        )
     }));
     rules.extend(at.wsl_packages.iter().flat_map(|packages| wsl_disks(packages)).map(|(distro, path)| Rule {
         kind: Kind::VirtualDisk,
@@ -421,16 +468,27 @@ fn rules(os: &str, c: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>, uid: O
         measure: Measure::File,
         exact: false,
         verdict: Verdict::Review,
-        reason: "Holds the whole distribution; the file never shrinks when space is freed inside it",
-        action: manual("Free space inside the distro, run `wsl --shutdown`, then compact the disk (`Optimize-VHD` or diskpart `compact vdisk`)"),
+        reason: "Holds the whole distribution and never shrinks on its own; compacting it needs the distribution stopped, and asks for administrator rights",
+        action: Action::CompactDisk,
+        unless_running: &[],
     }));
     rules
+}
+
+/// The disks of the WSL distributions installed from the Store, found as the scan finds them.
+pub fn wsl_disk_paths(config: &ScanConfig) -> Vec<PathBuf> {
+    if config.os != "windows" {
+        return Vec::new();
+    }
+    wsl_disks(&config.local_app_data.join("Packages")).map(|(_, path)| path).collect()
 }
 
 /// Store-installed distributions keep their disk in the package's own data folder.
 fn wsl_disks(packages: &Path) -> impl Iterator<Item = (String, PathBuf)> {
     fs::read_dir(packages).into_iter().flatten().flatten().filter_map(|package| {
-        let disk = package.path().join("LocalState/ext4.vhdx");
+        // One component at a time: a `/` would stay in the path on Windows, and diskpart's
+        // command line takes none.
+        let disk = package.path().join("LocalState").join("ext4.vhdx");
         disk.is_file().then(|| (package.file_name().to_string_lossy().into_owned(), disk))
     })
 }
@@ -438,7 +496,7 @@ fn wsl_disks(packages: &Path) -> impl Iterator<Item = (String, PathBuf)> {
 /// Stale `*.jsonl` transcripts and per-session folders of every project. A project's `memory`
 /// folder is user-written knowledge, so it is skipped by name whatever its age, as is any
 /// other loose file.
-fn stale_transcripts_size(projects: &Path, min_age: Duration) -> u64 {
+fn stale_transcripts(projects: &Path, min_age: Duration) -> Vec<PathBuf> {
     let now = SystemTime::now();
     let children = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten();
     children(projects)
@@ -446,20 +504,58 @@ fn stale_transcripts_size(projects: &Path, min_age: Duration) -> u64 {
         .flat_map(|project| children(&project.path()))
         // The filesystem is case-insensitive on Windows, so the name check must be too.
         .filter(|entry| !entry.file_name().eq_ignore_ascii_case("memory"))
-        .map(|entry| {
+        .filter(|entry| {
             let path = entry.path();
-            let Ok(meta) = entry.metadata() else { return 0 };
-            if !is_tree_older(&path, &meta, now, min_age) {
-                0
-            } else if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                dir_size(&path)
-            } else if meta.is_file() && path.extension().is_some_and(|ext| ext == "jsonl") {
-                meta.len()
-            } else {
-                0
-            }
+            let Ok(meta) = entry.metadata() else { return false };
+            let plain_dir = meta.is_dir() && !meta.file_type().is_symlink() && !is_reparse_point(&meta);
+            let transcript = meta.is_file() && path.extension().is_some_and(|ext| ext == "jsonl");
+            (plain_dir || transcript) && is_tree_older(&path, &meta, now, min_age)
         })
-        .sum()
+        .map(|entry| entry.path())
+        .collect()
+}
+
+/// The entries of `path` that a `QuarantineStale` moves; the scan measures exactly these.
+fn items(measure: &Measure, path: &Path) -> Vec<PathBuf> {
+    match *measure {
+        Measure::StaleChildren(age) => stale_units(path, age),
+        Measure::StaleFiles(age) => stale_subtrees(path, age),
+        Measure::StaleTranscripts(age) => stale_transcripts(path, age),
+        Measure::Named(names) => names
+            .iter()
+            .map(|name| path.join(name))
+            .filter(|item| fs::symlink_metadata(item).is_ok_and(|m| !m.file_type().is_symlink() && !is_reparse_point(&m)))
+            .collect(),
+        Measure::Whole | Measure::File | Measure::StaleClaudeTemp(_) => Vec::new(),
+    }
+}
+
+fn items_size(items: &[PathBuf]) -> u64 {
+    items.par_iter().map(|item| fs::symlink_metadata(item).map_or(0, |m| if m.is_dir() { dir_size(item) } else { m.len() })).sum()
+}
+
+/// What an approved `QuarantineStale` candidate moves, worked out again from the rule table: the
+/// report it came from is a file on disk, which must never decide what is moved.
+pub struct QuarantinePlan {
+    /// Programs whose running process blocks the move.
+    pub unless_running: &'static [&'static str],
+    measure: Measure,
+    path: PathBuf,
+}
+
+impl QuarantinePlan {
+    /// The entries to move, chosen as the scan chose what it measured.
+    pub fn items(&self) -> Vec<PathBuf> {
+        items(&self.measure, &self.path)
+    }
+}
+
+/// `None` when no rule of that label quarantines that path.
+pub fn quarantine_plan(config: &ScanConfig, label: &str, path: &Path) -> Option<QuarantinePlan> {
+    rules(config.os, config, &env_dir, current_uid(&config.home))
+        .into_iter()
+        .find(|r| r.action == Action::QuarantineStale && r.label == label && r.path == path)
+        .map(|r| QuarantinePlan { unless_running: r.unless_running, measure: r.measure, path: r.path })
 }
 
 pub fn scan(config: &ScanConfig) -> Vec<Candidate> {
@@ -477,7 +573,7 @@ fn scan_for(os: &str, config: &ScanConfig, env: &dyn Fn(&str) -> Option<PathBuf>
                 Measure::StaleChildren(age) => stale_children_size(&r.path, age),
                 Measure::StaleClaudeTemp(age) => stale_claude_temp_size(&r.path, age),
                 Measure::StaleFiles(age) => stale_files_size(&r.path, age),
-                Measure::StaleTranscripts(age) => stale_transcripts_size(&r.path, age),
+                Measure::StaleTranscripts(_) | Measure::Named(_) => items_size(&items(&r.measure, &r.path)),
             };
             Candidate {
                 kind: r.kind,
@@ -554,18 +650,78 @@ mod tests {
         fx.write("home/.claude/projects/proj/notes.txt", 3000);
         fx.write("home/.claude/projects/other/Memory/MEMORY.md", 500);
         let projects = fx.0.join("home/.claude/projects");
-        assert_eq!(stale_transcripts_size(&projects, Duration::ZERO), 120);
-        assert_eq!(stale_transcripts_size(&projects, Duration::from_secs(3600)), 0);
+        let mut moved: Vec<PathBuf> = stale_transcripts(&projects, Duration::ZERO);
+        moved.sort();
+        // Each transcript and session folder on its own, never the project folder holding `memory`.
+        assert_eq!(moved, [projects.join("proj/a"), projects.join("proj/a.jsonl")]);
+        assert_eq!(items_size(&moved), 120);
+        assert!(stale_transcripts(&projects, Duration::from_secs(3600)).is_empty());
 
         for os in OSES {
             let found = scan_for(os, &fx.config(), &no_env, None);
             let history = found.iter().find(|c| c.label == "Claude Code session history").unwrap();
             assert_eq!(history.bytes, 120, "{os}");
             assert!(history.reason.contains("memory"));
-            // A quarantine action here would move whole project folders, memory included.
-            assert!(matches!(history.action, Action::Manual { .. }));
+            assert_eq!(history.action, Action::QuarantineStale);
+            assert!(history.hint_text.is_none());
             assert!(fx.0.join("home/.claude/projects/proj/memory/MEMORY.md").exists());
         }
+    }
+
+    #[test]
+    fn a_quarantine_moves_exactly_what_the_scan_measured() {
+        let fx = Scratch::new("items");
+        fx.write("home/.cargo/registry/cache/index.crates.io/a.crate", 30);
+        fx.write("home/.cargo/registry/src/index.crates.io/a/lib.rs", 20);
+        fx.write("home/.cargo/registry/index/index.crates.io/config.json", 1000);
+        fx.write("home/.codex/sessions/2026/01/02/rollout-a.jsonl", 40);
+        fx.write("home/.codex/sessions/2026/03/04/rollout-b.jsonl", 5);
+        fx.write("home/.claude/projects/proj/s.jsonl", 7);
+        fx.write("home/.claude/projects/proj/memory/MEMORY.md", 900);
+        fx.write("home/.claude/debug/session.txt", 3);
+        fx.write("home/.cache/puppeteer/chrome/linux-1/chrome", 11);
+        fx.write("home/.gradle/caches/modules-2/a.jar", 13);
+        fx.write("local/CrashDumps/app.exe.123.dmp", 17);
+        fx.write("roaming/Code/User/workspaceStorage/abc/state.vscdb", 19);
+        for os in OSES {
+            let config = fx.config();
+            let found = scan_for(os, &config, &no_env, None);
+            let quarantined: Vec<Rule> =
+                rules(os, &config, &no_env, None).into_iter().filter(|r| r.action == Action::QuarantineStale).collect();
+            assert!(quarantined.len() >= 10, "{os}");
+            for rule in quarantined {
+                // Never on a verdict alone, and measured exactly: the scan counts the very items moved.
+                assert_eq!((rule.verdict, rule.exact), (Verdict::Review, true), "{os}: {}", rule.label);
+                let measured = found.iter().find(|c| c.label == rule.label).map_or(0, |c| c.bytes);
+                assert_eq!(items_size(&items(&rule.measure, &rule.path)), measured, "{os}: {}", rule.label);
+            }
+            let bytes = |label: &str| found.iter().find(|c| c.label == label).unwrap().bytes;
+            // The registry index stays, so it is not counted.
+            assert_eq!(bytes("Cargo registry"), 50, "{os}");
+            assert_eq!(bytes("Codex session history"), 45, "{os}");
+            assert_eq!(bytes("Claude Code session history"), 7, "{os}");
+        }
+    }
+
+    #[test]
+    fn a_quarantine_plan_comes_from_the_rule_table_not_the_report() {
+        let fx = Scratch::new("plan");
+        let config = fx.config();
+        let puppeteer = fx.0.join("home/.cache/puppeteer");
+        assert!(quarantine_plan(&config, "Puppeteer browsers", &puppeteer).is_some());
+        // Another path under the same label, or a label whose action is not a quarantine, has no plan.
+        assert!(quarantine_plan(&config, "Puppeteer browsers", &fx.0.join("home")).is_none());
+        assert!(quarantine_plan(&config, "Temp files", &fx.0.join("local/Temp")).is_none());
+        assert!(quarantine_plan(&config, "Hugging Face models", &fx.0.join("home/.cache/huggingface/hub")).is_none());
+        // A running session keeps reading its snapshot, whatever its age.
+        assert!(quarantine_plan(&config, "Claude Code shell-snapshots", &fx.0.join("home/.claude/shell-snapshots")).is_none());
+        assert!(quarantine_plan(&config, "Claude Code debug", &fx.0.join("home/.claude/debug")).is_some());
+
+        let gate = |label: &str| rules("windows", &config, &no_env, None).into_iter().find(|r| r.label == label).unwrap().unless_running;
+        assert_eq!(gate("Gradle caches"), ["gradle"]);
+        assert_eq!(gate("Cargo registry"), ["cargo"]);
+        assert_eq!(gate("VS Code workspace storage"), ["code"]);
+        assert_eq!(gate("Cursor workspace storage"), ["cursor"]);
     }
 
     #[test]
@@ -589,7 +745,7 @@ mod tests {
     fn folders_the_action_only_partly_empties_are_not_exact() {
         let fx = Scratch::new("exact");
         let rules = rules("windows", &fx.config(), &no_env, None);
-        for label in ["npm cache", "Cargo registry"] {
+        for label in ["npm cache", "Go build cache"] {
             assert!(!rules.iter().find(|r| r.label == label).unwrap().exact, "{label}");
         }
     }
@@ -818,6 +974,13 @@ mod tests {
         let found = scan_for("windows", &fx.config(), &no_env, None);
         let disk = found.iter().find(|c| c.label == "WSL disk (Distro_abc)").unwrap();
         assert_eq!((disk.kind, disk.bytes), (Kind::VirtualDisk, 77));
+        // Compacted only on an approval, which `clean` takes from a run started by hand.
+        assert_eq!((disk.verdict, &disk.action), (Verdict::Review, &Action::CompactDisk));
+        assert_eq!(wsl_disk_paths(&fx.config()), std::slice::from_ref(&disk.path));
+        // diskpart's command line refuses a `/`, which `join` would keep on Windows.
+        #[cfg(windows)]
+        assert!(!disk.path.to_string_lossy().contains('/'), "{}", disk.path.display());
+        assert!(wsl_disk_paths(&ScanConfig { os: "linux", ..fx.config() }).is_empty());
         // Freshly written storage is younger than the fixed 30-day threshold.
         assert_eq!(found.iter().find(|c| c.label == "VS Code workspace storage").unwrap().bytes, 0);
     }
