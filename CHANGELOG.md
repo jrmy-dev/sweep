@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.3.0](https://github.com/jrmy-dev/sweep/compare/v1.2.2...v1.3.0) (2026-12-28)
+
+### Features
+
+* let sweep clean approved review items that only had a manual hint ([#25](https://github.com/jrmy-dev/sweep/issues/25)) ([db822e6](https://github.com/jrmy-dev/sweep/commit/db822e6d6255c52d0e316f1f4a2726ab14886c2e))
+
+### Bug Fixes
+
+* let the manifest check read the draft release ([#24](https://github.com/jrmy-dev/sweep/issues/24)) ([a26a347](https://github.com/jrmy-dev/sweep/commit/a26a347d7c0f174f1328a78006a6c9d9489207df))
+
 ## [1.2.2](https://github.com/jrmy-dev/sweep/compare/v1.2.1...v1.2.2) (2026-12-28)
 
 ### Bug Fixes
