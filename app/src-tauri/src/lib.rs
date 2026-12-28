@@ -23,6 +23,8 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuil
 const REPORT_MAX_AGE: Duration = Duration::from_secs(15 * 60);
 const GB: u64 = 1024 * 1024 * 1024;
 const TRAY_ID: &str = "sweep";
+/// Free space read for the tray between background passes; cleanups started in the app refresh it at once.
+const TRAY_REFRESH: Duration = Duration::from_secs(5 * 60);
 static SCAN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static BACKGROUND_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
@@ -308,8 +310,8 @@ struct CleanSummary {
 }
 
 #[tauri::command]
-async fn clean(safe: Vec<String>, approve: Vec<String>) -> CommandResult<CleanSummary> {
-    blocking(move || {
+async fn clean(app: AppHandle, safe: Vec<String>, approve: Vec<String>) -> CommandResult<CleanSummary> {
+    let summary = blocking(move || {
         let _running = SCAN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let state = state()?;
         let scan = scan_config(&state)?;
@@ -341,7 +343,9 @@ async fn clean(safe: Vec<String>, approve: Vec<String>) -> CommandResult<CleanSu
         cache::save_after_run(&state, &mut report, &entries).map_err(text)?;
         Ok(summary)
     })
-    .await
+    .await;
+    refresh_tray(&app);
+    summary
 }
 
 #[derive(Serialize)]
@@ -381,13 +385,15 @@ fn purge_summary(entries: &[Entry]) -> CommandResult<PurgeSummary> {
 }
 
 #[tauri::command]
-async fn purge_run(run_id: String) -> CommandResult<PurgeSummary> {
-    blocking(move || {
+async fn purge_run(app: AppHandle, run_id: String) -> CommandResult<PurgeSummary> {
+    let summary = blocking(move || {
         // Waits for a scan or a clean of this app instead of failing on the lock it holds itself.
         let _running = SCAN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         purge_summary(&quarantine::purge_run(&state()?, &run_id, Trigger::Manual)?)
     })
-    .await
+    .await;
+    refresh_tray(&app);
+    summary
 }
 
 /// A lock conflict means the user's own CLI or app run holds the state; the next pass retries,
@@ -420,7 +426,8 @@ fn tray_status(free_gb: Option<u64>, low_space: bool, update: Option<&str>, inst
     }
 }
 
-/// The disabled first item of the tray menu, updated after each background pass and update check.
+/// The disabled first item of the tray menu, updated every few minutes, after each background pass,
+/// cleanup and update check.
 struct TrayStatus(MenuItem<Wry>);
 
 /// The low-space alert and an available update, visible without opening a window: in the menu on
@@ -442,11 +449,18 @@ fn refresh_tray(app: &AppHandle) {
     }
 }
 
+/// Background passes can be hours apart: a cleanup run from the command line, or a disk filling
+/// up, must show in the tray without waiting for the next one.
+fn tray_loop(app: AppHandle) {
+    loop {
+        refresh_tray(&app);
+        std::thread::sleep(TRAY_REFRESH);
+    }
+}
+
 /// The daemon lives in the tray app rather than in a scheduled console program, so nothing
 /// ever shows a terminal window. A failed pass is retried at the next interval.
 fn background_loop(app: AppHandle) {
-    // The first pass scans for minutes; the free space can be shown at once.
-    refresh_tray(&app);
     loop {
         // A panic inside one pass must not end a loop meant to run for weeks.
         let pass = std::panic::catch_unwind(|| -> CommandResult<u64> {
@@ -610,6 +624,8 @@ pub fn run() {
             }
             let handle = app.handle().clone();
             std::thread::spawn(move || background_loop(handle));
+            let handle = app.handle().clone();
+            std::thread::spawn(move || tray_loop(handle));
             updates::spawn_checks(app.handle().clone());
             Ok(())
         })
