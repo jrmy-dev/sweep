@@ -232,9 +232,9 @@ jobs:
     needs: [release, installers]
     if: always() && needs.release.outputs.published == 'true'
     runs-on: ubuntu-latest
-    # Only downloads latest.json.
+    # Only downloads latest.json, but from a draft release, which a read-only token cannot see.
     permissions:
-      contents: read
+      contents: write
     env:
       VERSION: ${{ needs.release.outputs.version }}
     steps:
