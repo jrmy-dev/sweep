@@ -25,6 +25,7 @@ export default {
   'verdict.keep': 'À garder',
 
   'size.upperBound': 'Valeur maximale : le nettoyage ne supprime que ce qui est inutilisé',
+  'size.unknown': 'N’a pas pu être mesuré',
   'size.upTo': 'jusqu’à {size}',
 
   'time.justNow': 'à l’instant',
@@ -259,7 +260,9 @@ export default {
   'reason.wsl': 'Contient toute la distribution et ne rétrécit jamais de lui-même ; le compacter demande d’arrêter la distribution, et les droits administrateur',
   'reason.docker_images': 'Aucun conteneur n’utilise ces images ; celles construites localement devront être reconstruites, et l’espace ne revient à Windows qu’après compactage du disque de données',
   'reason.docker_build_cache': 'Cache de construction qu’aucune construction n’utilise ; les prochaines constructions démarrent plus lentement, et l’espace ne revient à Windows qu’après compactage du disque de données',
-  'reason.docker_disk': 'Le disque virtuel ne rétrécit jamais de lui-même ; le compacter arrête Docker et ses conteneurs pendant l’opération, et demande les droits administrateur',
+  'reason.docker_disk': 'Le disque virtuel ne rétrécit jamais de lui-même, et le compactage ne rend que ce qui a déjà été libéré à l’intérieur ; il arrête Docker et ses conteneurs pendant l’opération, et demande les droits administrateur',
+  'reason.docker_images_unknown': 'Docker ne tourne pas, ses images inutilisées n’ont donc pas pu être mesurées ; approuver démarre Docker Desktop pour les supprimer avant le compactage du disque de données',
+  'reason.docker_build_cache_unknown': 'Docker ne tourne pas, son cache de construction n’a donc pas pu être mesuré ; approuver démarre Docker Desktop pour le vider avant le compactage du disque de données',
   'reason.build_ignored_one': 'Ignoré par git, dans un dépôt sans commit ni activité git depuis {count} jour ; la prochaine compilation ou installation le recrée',
   'reason.build_ignored_other': 'Ignoré par git, dans un dépôt sans commit ni activité git depuis {count} jours ; la prochaine compilation ou installation le recrée',
   'reason.live_session': 'Une session Claude Code active tourne dans {cwd}',
@@ -328,6 +331,7 @@ export default {
   'journal.unsafe_disk_path': 'le chemin du disque contient des caractères qui ne peuvent pas être transmis à diskpart sans risque ; compactez-le à la main',
   'journal.docker_not_stopped': 'Docker Desktop ne s’est pas arrêté : {error}',
   'journal.disk_in_use': 'le disque est encore utilisé, peut-être par une autre distribution WSL : arrêtez-les toutes avec `wsl --shutdown`, puis réessayez',
+  'journal.docker_not_started': 'Docker Desktop n’a pas démarré : {error}',
   'journal.not_wsl_disk': 'ce n’est pas le disque d’une distribution WSL',
   'journal.wsl_disk_in_use': 'le disque est utilisé : arrêtez la distribution (`wsl --terminate <name>`), attendez une minute, puis réessayez',
 };

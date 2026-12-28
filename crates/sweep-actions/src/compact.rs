@@ -44,7 +44,7 @@ struct Machine {
 
 impl Machine {
     fn desktop(&self, verb: &str) -> Result<(), String> {
-        tool::run(&self.docker, &["desktop".to_owned(), verb.to_owned()], &self.cwd, DOCKER_TIMEOUT, None).map(drop).map_err(|failure| failure.error)
+        desktop(&self.docker, &self.cwd, verb)
     }
 
     /// Asks Docker Desktop's own engine, never the one the user's shell points to.
@@ -52,6 +52,12 @@ impl Machine {
         let args: Vec<String> = docker::ENGINE.iter().chain(args).map(|arg| (*arg).to_owned()).collect();
         tool::output(&self.docker, &args, &self.cwd, DOCKER_TIMEOUT, None).map_err(|failure| failure.error)
     }
+}
+
+/// `docker desktop start` or `stop`, which return once Docker Desktop has done it. `cwd` is a
+/// directory sweep owns, for the command-line client to run in.
+pub(crate) fn desktop(docker: &Path, cwd: &Path, verb: &str) -> Result<(), String> {
+    tool::run(docker, &["desktop".to_owned(), verb.to_owned()], cwd, DOCKER_TIMEOUT, None).map(drop).map_err(|failure| failure.error)
 }
 
 impl Host for Machine {
@@ -167,13 +173,15 @@ pub(crate) fn compact(run: &mut Run, config: &ScanConfig, candidate: &Candidate,
     let Some(was_running) = host.docker_running() else {
         return run.skip(candidate, "could not read the process table".into(), Text::new("journal.no_process_table"));
     };
+    // Docker that this run started for its prunes was stopped before: it stays stopped after.
+    let bring_back = was_running && !run.started_docker;
     // Listed before anything stops; `None` when Docker would not say.
-    let containers = if was_running && restart { host.running_containers() } else { Some(Vec::new()) };
+    let containers = if bring_back && restart { host.running_containers() } else { Some(Vec::new()) };
     let size = |file: &Path| fs::metadata(file).map_or(0, |meta| meta.len());
     let before = size(&file);
 
     let mut entry = run.entry(candidate, file.clone(), 0, Outcome::Pending);
-    entry.note = was_running.then(|| "Docker Desktop is stopped meanwhile: start it again if this run never finished".into());
+    entry.note = bring_back.then(|| "Docker Desktop is stopped meanwhile: start it again if this run never finished".into());
     journal::append(run.state, &entry)?;
 
     let compacted = (|| -> Result<(), (String, Option<Text>)> {
@@ -189,7 +197,7 @@ pub(crate) fn compact(run: &mut Run, config: &ScanConfig, candidate: &Candidate,
         host.compact(&file).map_err(|error| (error, None))
     })();
     // Docker comes back whatever happened, a declined prompt included.
-    let restarted = if was_running { host.start_docker() } else { Ok(()) };
+    let restarted = if bring_back { host.start_docker() } else { Ok(()) };
 
     // Measured rather than trusted: how much comes back depends on what Docker discarded inside.
     entry.bytes = before.saturating_sub(size(&file));
@@ -418,6 +426,19 @@ mod tests {
 
     // The flows below need a disk path that `command_line` takes, and it takes no `/`: the
     // fixture's path only passes on Windows, the one OS where a compaction can run.
+    #[cfg(windows)]
+    #[test]
+    fn a_docker_this_run_started_for_its_prunes_is_left_stopped() {
+        let fx = Fixture::new("started-here");
+        let host = Fake::working();
+        let mut run = Run::for_test(&fx.state, Trigger::Manual);
+        run.started_docker = true;
+        compact(&mut run, &fx.config, &fx.candidate, &host, true).unwrap();
+        // Stopped for the compaction, never started again, and no container list taken or restarted.
+        assert_eq!(*host.steps.borrow(), ["stop", "wait", "compact"]);
+        assert_eq!((&run.entries[0].outcome, run.entries[0].bytes), (&Outcome::Done, 600));
+    }
+
     #[cfg(windows)]
     #[test]
     fn a_wsl_disk_is_compacted_only_once_its_distribution_let_go_of_it() {

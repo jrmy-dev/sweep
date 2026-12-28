@@ -24,6 +24,7 @@ export default {
   'verdict.keep': '保持',
 
   'size.upperBound': '上限値: 未使用のものだけが削除されます',
+  'size.unknown': '測定できませんでした',
   'size.upTo': '最大 {size}',
 
   'time.justNow': 'たった今',
@@ -258,7 +259,9 @@ export default {
   'reason.wsl': 'ディストリビューション全体を含み、自動では縮小しません。圧縮にはディストリビューションの停止が必要で、管理者権限が求められます',
   'reason.docker_images': 'どのコンテナもこのイメージを使用していません。ローカルでビルドしたものは再ビルドが必要です。容量はデータディスクを圧縮するまで Windows に戻りません',
   'reason.docker_build_cache': 'どのビルドも使用していないビルドキャッシュです。次回以降のビルドは遅くなります。容量はデータディスクを圧縮するまで Windows に戻りません',
-  'reason.docker_disk': '仮想ディスクは自動では縮小しません。圧縮中は Docker とコンテナが停止し、管理者権限が求められます',
+  'reason.docker_disk': '仮想ディスクは自動では縮小せず、圧縮で戻るのは内部ですでに解放された容量だけです。圧縮中は Docker とコンテナが停止し、管理者権限が求められます',
+  'reason.docker_images_unknown': 'Docker が実行されていないため、未使用のイメージを測定できませんでした。承認すると、データディスクを圧縮する前に Docker Desktop を起動して削除します',
+  'reason.docker_build_cache_unknown': 'Docker が実行されていないため、ビルドキャッシュを測定できませんでした。承認すると、データディスクを圧縮する前に Docker Desktop を起動して削除します',
   'reason.build_ignored_one': 'git で無視されており、リポジトリで {count} 日間コミットも git の操作もありません。次回のビルドかインストールで再作成されます',
   'reason.build_ignored_other': 'git で無視されており、リポジトリで {count} 日間コミットも git の操作もありません。次回のビルドかインストールで再作成されます',
   'reason.live_session': '{cwd} で Claude Code のセッションが実行中です',
@@ -327,6 +330,7 @@ export default {
   'journal.unsafe_disk_path': 'ディスクのパスに diskpart へ安全に渡せない文字が含まれています。手動で圧縮してください',
   'journal.docker_not_stopped': 'Docker Desktop が停止しませんでした：{error}',
   'journal.disk_in_use': 'ディスクがまだ使用中です。別の WSL ディストリビューションが開いている可能性があります。`wsl --shutdown` ですべて終了してから、もう一度お試しください',
+  'journal.docker_not_started': 'Docker Desktop が起動しませんでした: {error}',
   'journal.not_wsl_disk': 'WSL ディストリビューションのディスクではありません',
   'journal.wsl_disk_in_use': 'ディスクが使用中です。ディストリビューションを停止し (`wsl --terminate <name>`)、1 分待ってから、もう一度お試しください',
 };

@@ -6,9 +6,14 @@
   const s = $derived(size(bytes));
 </script>
 
-<span class="size" title={exact ? undefined : t('size.upperBound')}>
-  {#if !exact}<span class="unit le">≤ </span>{/if}{s.value}<span class="unit">&nbsp;{s.unit}</span>
-</span>
+<!-- An upper bound of zero is a size that could not be measured, such as Docker's while it is stopped. -->
+{#if !exact && !bytes}
+  <span class="size unit" title={t('size.unknown')}>—</span>
+{:else}
+  <span class="size" title={exact ? undefined : t('size.upperBound')}>
+    {#if !exact}<span class="unit le">≤ </span>{/if}{s.value}<span class="unit">&nbsp;{s.unit}</span>
+  </span>
+{/if}
 
 <style>
   .size {

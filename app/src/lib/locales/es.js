@@ -24,6 +24,7 @@ export default {
   'verdict.keep': 'Conservar',
 
   'size.upperBound': 'Límite superior: la limpieza solo elimina lo que no se usa',
+  'size.unknown': 'No se pudo medir',
   'size.upTo': 'hasta {size}',
 
   'time.justNow': 'ahora mismo',
@@ -258,7 +259,9 @@ export default {
   'reason.wsl': 'Contiene toda la distribución y nunca se reduce por sí solo; compactarlo requiere detener la distribución y pide permisos de administrador',
   'reason.docker_images': 'Ningún contenedor usa estas imágenes; las creadas localmente tendrán que volver a construirse, y el espacio solo vuelve a Windows cuando se compacta el disco de datos',
   'reason.docker_build_cache': 'Caché de compilación que ninguna compilación usa; las próximas compilaciones empiezan más lentas, y el espacio solo vuelve a Windows cuando se compacta el disco de datos',
-  'reason.docker_disk': 'El disco virtual nunca se reduce por sí solo; compactarlo detiene Docker y sus contenedores mientras tanto, y pide permisos de administrador',
+  'reason.docker_disk': 'El disco virtual nunca se reduce por sí solo, y la compactación solo devuelve lo que ya se liberó dentro; detiene Docker y sus contenedores mientras tanto, y pide permisos de administrador',
+  'reason.docker_images_unknown': 'Docker no está en marcha, así que sus imágenes sin usar no se pudieron medir; aprobar inicia Docker Desktop para eliminarlas antes de compactar el disco de datos',
+  'reason.docker_build_cache_unknown': 'Docker no está en marcha, así que su caché de compilación no se pudo medir; aprobar inicia Docker Desktop para vaciarla antes de compactar el disco de datos',
   'reason.build_ignored_one': 'Ignorado por git, en un repositorio sin commits ni actividad de git desde hace {count} día; la próxima compilación o instalación lo vuelve a crear',
   'reason.build_ignored_other': 'Ignorado por git, en un repositorio sin commits ni actividad de git desde hace {count} días; la próxima compilación o instalación lo vuelve a crear',
   'reason.live_session': 'Hay una sesión de Claude Code activa en {cwd}',
@@ -327,6 +330,7 @@ export default {
   'journal.unsafe_disk_path': 'la ruta del disco contiene caracteres que no se pueden pasar a diskpart de forma segura; compáctalo a mano',
   'journal.docker_not_stopped': 'Docker Desktop no se detuvo: {error}',
   'journal.disk_in_use': 'el disco sigue en uso, quizá por otra distribución de WSL: ciérralas todas con `wsl --shutdown` y vuelve a intentarlo',
+  'journal.docker_not_started': 'Docker Desktop no se inició: {error}',
   'journal.not_wsl_disk': 'no es el disco de una distribución de WSL',
   'journal.wsl_disk_in_use': 'el disco está en uso: detén la distribución (`wsl --terminate <name>`), espera un minuto y vuelve a intentarlo',
 };

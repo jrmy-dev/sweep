@@ -72,7 +72,7 @@ pub(crate) fn apply_locked(
     let cutoff = now_millis().saturating_sub(RETRY_AFTER_MS);
     let recent = journal::read_all(state)?.into_iter().filter(|e| e.at_ms >= cutoff).collect();
     let tool_path = tool::search_path(config.os, std::env::var_os("PATH"), &config.home);
-    let mut run = Run { state, id: lock.next_run_id()?, trigger, recent, entries: Vec::new(), budget, tool_path };
+    let mut run = Run { state, id: lock.next_run_id()?, trigger, recent, entries: Vec::new(), budget, tool_path, started_docker: false };
     // A disk is compacted last, once everything else has freed what it can inside it.
     let mut candidates = candidates.to_vec();
     candidates.sort_by_key(|c| c.action == Action::CompactDisk);
@@ -84,6 +84,12 @@ pub(crate) fn apply_locked(
             let text = journal::wrapping("journal.not_safe", &candidate.reason, candidate.reason_text.as_ref());
             run.skip(candidate, format!("verdict is not safe: {}", candidate.reason), text)?;
         }
+    }
+    if run.started_docker
+        && let Some(docker) = run.resolve("docker")
+    {
+        // Left running if it will not stop: nothing on disk depends on it, and the user can quit it.
+        let _ = compact::desktop(&docker, &run.state.root, "stop");
     }
     Ok((run.id, run.entries))
 }
@@ -100,6 +106,9 @@ pub(crate) struct Run<'a> {
     pub budget: u64,
     /// Where tool cleaners are looked up.
     tool_path: Option<OsString>,
+    /// Docker Desktop was stopped and this run started it for an approved prune: the run stops
+    /// it again before it ends, and a compaction leaves it stopped.
+    pub(crate) started_docker: bool,
 }
 
 impl<'a> Run<'a> {
@@ -139,7 +148,7 @@ impl<'a> Run<'a> {
 
     #[cfg(test)]
     pub(crate) fn for_test(state: &'a State, trigger: Trigger) -> Self {
-        Self { state, id: "1".into(), trigger, recent: Vec::new(), entries: Vec::new(), budget: 0, tool_path: None }
+        Self { state, id: "1".into(), trigger, recent: Vec::new(), entries: Vec::new(), budget: 0, tool_path: None, started_docker: false }
     }
 
     pub(crate) fn skip(&mut self, candidate: &Candidate, reason: String, text: impl Into<Option<Text>>) -> io::Result<()> {
@@ -163,7 +172,16 @@ fn execute(run: &mut Run, config: &ScanConfig, candidate: &Candidate, approved: 
         Action::QuarantineStaleChildren { min_age_secs } => {
             quarantine::move_stale_children(run, candidate, Duration::from_secs(*min_age_secs))
         }
-        Action::RunCommand { program, args } => run_cleaner(run, candidate, program, args),
+        Action::RunCommand { program, args } => {
+            let start = |run: &Run| {
+                let docker = run.resolve("docker").ok_or_else(|| "docker was not found on PATH".to_owned())?;
+                compact::desktop(&docker, &run.state.root, "start")
+            };
+            if program == "docker" && !docker_ready(run, candidate, approved, &tool::docker_desktop_running, &start)? {
+                return Ok(());
+            }
+            run_cleaner(run, candidate, program, args)
+        }
         Action::GitWorktreeRemove { repo } => remove_worktree(run, config, candidate, repo, approved),
         // Never on a verdict alone: a person decides for each directory.
         Action::QuarantinePath if approved => quarantine_path(run, config, candidate),
@@ -182,6 +200,50 @@ fn execute(run: &mut Run, config: &ScanConfig, candidate: &Candidate, approved: 
     }
 }
 
+/// Docker's prunes need its engine. A stopped Docker Desktop is started for them only in a run a
+/// person started and approved this prune in, never from a background pass. False when the prune
+/// must not go on, with the reason journaled.
+fn docker_ready(
+    run: &mut Run,
+    candidate: &Candidate,
+    approved: bool,
+    running: &dyn Fn() -> Option<bool>,
+    start: &dyn Fn(&Run) -> Result<(), String>,
+) -> io::Result<bool> {
+    // Elsewhere the prune runs as before, and fails on its own if the engine is down. A prune in
+    // its cooldown is skipped by run_cleaner: Docker is not started for it.
+    if !approved || run.trigger != Trigger::Manual || cleaner_ran_recently(run, candidate) {
+        return Ok(true);
+    }
+    let not_started = |run: &mut Run, e: String| {
+        let text = Text::new("journal.docker_not_started").with("error", &e);
+        run.skip(candidate, format!("Docker Desktop did not start: {e}"), text).map(|()| false)
+    };
+    match running() {
+        Some(true) => Ok(true),
+        None => run.skip(candidate, "could not read the process table".into(), Text::new("journal.no_process_table")).map(|()| false),
+        // Tried once per run: a second wait would only add minutes to a start that already failed.
+        Some(false) if run.started_docker => not_started(run, "an earlier start in this run failed".into()),
+        Some(false) => {
+            // Set before the attempt: a start that timed out may still bring Docker up, and the
+            // run must stop it again either way.
+            run.started_docker = true;
+            match start(run) {
+                Ok(()) => Ok(true),
+                Err(e) => not_started(run, e),
+            }
+        }
+    }
+}
+
+/// A started run counts even if it failed or never reported back: the tool did its work or cannot.
+/// By label as well: Docker's cleaners share one path, the data disk they all work in.
+fn cleaner_ran_recently(run: &Run, candidate: &Candidate) -> bool {
+    run.recently(&candidate.path, |e| {
+        e.label == candidate.label && matches!(e.outcome, Outcome::Pending | Outcome::Done | Outcome::Failed { .. })
+    })
+}
+
 /// Homebrew and python.org install only `pip3` on macOS, as some distributions do. The running
 /// check and the journal still say `pip`, whose launchers include `pip3`.
 fn cleaner_executable(run: &Run, program: &str) -> Option<PathBuf> {
@@ -189,10 +251,7 @@ fn cleaner_executable(run: &Run, program: &str) -> Option<PathBuf> {
 }
 
 fn run_cleaner(run: &mut Run, candidate: &Candidate, program: &str, args: &[String]) -> io::Result<()> {
-    // A started run counts even if it failed or never reported back: the tool did its work or cannot.
-    // By label as well: Docker's cleaners share one path, the data disk they all work in.
-    let ran = |e: &Entry| e.label == candidate.label && matches!(e.outcome, Outcome::Pending | Outcome::Done | Outcome::Failed { .. });
-    if run.recently(&candidate.path, ran) {
+    if cleaner_ran_recently(run, candidate) {
         return run.skip(candidate, "this cleaner already ran in the last 24 h".into(), Text::new("journal.ran_recently"));
     }
     let Some(executable) = cleaner_executable(run, program) else {
@@ -505,6 +564,72 @@ mod tests {
     }
 
     #[test]
+    fn docker_is_started_for_a_prune_only_in_an_approved_run_started_by_hand() {
+        let root = scratch("docker-start");
+        let state = State { root: root.join("state") };
+        let prune = Candidate { kind: Kind::VirtualDisk, label: "Docker unused images".into(), ..candidate(root.clone(), Verdict::Review) };
+        let starts = std::cell::Cell::new(0);
+        let start_ok = |_: &Run| {
+            starts.set(starts.get() + 1);
+            Ok(())
+        };
+        let ready = |trigger: Trigger, approved: bool, running: Option<bool>, start: &dyn Fn(&Run) -> Result<(), String>| {
+            let mut run = Run::for_test(&state, trigger);
+            let ready = docker_ready(&mut run, &prune, approved, &|| running, start).unwrap();
+            (ready, run.started_docker, run.entries)
+        };
+        let fail = |_: &Run| -> Result<(), String> { Err("timed out".into()) };
+
+        // Never from a background pass or without an approval: the prune runs as before.
+        for (trigger, approved) in [(Trigger::Daemon, true), (Trigger::Session, true), (Trigger::Manual, false)] {
+            assert!(ready(trigger, approved, Some(false), &start_ok).0);
+        }
+        assert_eq!(starts.get(), 0);
+        // Already running: nothing to start.
+        assert!(ready(Trigger::Manual, true, Some(true), &start_ok).0);
+        assert_eq!(starts.get(), 0);
+        // Stopped: started once, and remembered so that the run stops it again.
+        let (go, started, entries) = ready(Trigger::Manual, true, Some(false), &start_ok);
+        assert!(go && started && entries.is_empty());
+        assert_eq!(starts.get(), 1);
+        // Gate cannot run: an unreadable process table starts nothing.
+        let (go, _, entries) = ready(Trigger::Manual, true, None, &start_ok);
+        assert!(!go && matches!(&entries[0].outcome, Outcome::Skipped { reason_text: Some(t), .. } if t.key == "journal.no_process_table"));
+        // A start that fails skips the prune, with the reason journaled, and still counts as
+        // started: Docker may come up after the client gave up, and the run then stops it.
+        let (go, started, entries) = ready(Trigger::Manual, true, Some(false), &fail);
+        assert!(!go && started);
+        assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason_text: Some(t), .. } if t.key == "journal.docker_not_started"));
+        assert_eq!(starts.get(), 1);
+        assert_eq!(journal::read_all(&state).unwrap().len(), 2);
+
+        // The second prune of a run whose start failed is skipped without a second attempt.
+        let mut run = Run::for_test(&state, Trigger::Manual);
+        assert!(!docker_ready(&mut run, &prune, true, &|| Some(false), &fail).unwrap());
+        assert!(!docker_ready(&mut run, &prune, true, &|| Some(false), &start_ok).unwrap());
+        assert_eq!(starts.get(), 1);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn docker_is_not_started_for_a_prune_in_its_cooldown() {
+        let root = scratch("docker-cooldown");
+        let state = State { root: root.join("state") };
+        let prune = Candidate { kind: Kind::VirtualDisk, label: "Docker unused images".into(), ..candidate(root.clone(), Verdict::Review) };
+        let mut run = Run::for_test(&state, Trigger::Manual);
+        run.recent.push(run.entry(&prune, prune.path.clone(), 0, Outcome::Done));
+        let started = std::cell::Cell::new(false);
+        let start = |_: &Run| {
+            started.set(true);
+            Ok(())
+        };
+        // Let through to run_cleaner, which journals the cooldown; Docker stays stopped.
+        assert!(docker_ready(&mut run, &prune, true, &|| Some(false), &start).unwrap());
+        assert!(!started.get() && !run.started_docker && run.entries.is_empty());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn a_stale_quarantine_outside_its_rule_moves_nothing() {
         let root = scratch("stale-no-rule");
         let state = State { root: root.join("state") };
@@ -558,7 +683,7 @@ mod tests {
         // The process died after the rename: only the intent made it to disk, followed by a torn
         // line and one with invalid UTF-8.
         let c = candidate(target.clone(), Verdict::Safe);
-        let run = Run { state: &state, id: "42".into(), trigger: Trigger::Daemon, recent: Vec::new(), entries: Vec::new(), budget: 0, tool_path: None };
+        let run = Run { state: &state, id: "42".into(), trigger: Trigger::Daemon, recent: Vec::new(), entries: Vec::new(), budget: 0, tool_path: None, started_docker: false };
         let mut intent = run.entry(&c, target.join("lost.txt"), 27, Outcome::Pending);
         intent.quarantined_at = Some(held.clone());
         journal::append(&state, &intent).unwrap();
@@ -750,7 +875,7 @@ mod tests {
         apply(&state, &config(), &[&c], Trigger::Daemon, &[]).unwrap();
         assert_eq!(journal::read_all(&state).unwrap().len(), 1);
 
-        let run = Run { state: &state, id: "1".into(), trigger: Trigger::Daemon, recent: Vec::new(), entries: Vec::new(), budget: 0, tool_path: None };
+        let run = Run { state: &state, id: "1".into(), trigger: Trigger::Daemon, recent: Vec::new(), entries: Vec::new(), budget: 0, tool_path: None, started_docker: false };
         journal::append(&state, &run.entry(&c, cache.clone(), 0, Outcome::Done)).unwrap();
         let (_, entries) = apply(&state, &config(), &[&c], Trigger::Daemon, &[]).unwrap();
         assert!(matches!(&entries[0].outcome, Outcome::Skipped { reason, .. } if reason.contains("24 h")));
@@ -1400,7 +1525,7 @@ mod tests {
         let clean = || {
             let tool_path = Some(bin.clone().into_os_string());
             let mut run =
-                Run { state: &state, id: "1".into(), trigger: Trigger::Manual, recent: Vec::new(), entries: Vec::new(), budget: 0, tool_path };
+                Run { state: &state, id: "1".into(), trigger: Trigger::Manual, recent: Vec::new(), entries: Vec::new(), budget: 0, tool_path, started_docker: false };
             run_cleaner(&mut run, &c, &program, &[]).unwrap();
             run.entries.remove(0).outcome
         };
@@ -1450,7 +1575,7 @@ mod tests {
         let clean = || {
             let tool_path = Some(bin.clone().into_os_string());
             let mut run =
-                Run { state: &state, id: "1".into(), trigger: Trigger::Manual, recent: Vec::new(), entries: Vec::new(), budget: 0, tool_path };
+                Run { state: &state, id: "1".into(), trigger: Trigger::Manual, recent: Vec::new(), entries: Vec::new(), budget: 0, tool_path, started_docker: false };
             run_cleaner(&mut run, &c, &program, &[]).unwrap();
             run.entries.remove(0).outcome
         };
@@ -1501,7 +1626,7 @@ mod tests {
         };
         let clean = |c: &Candidate| {
             let (recent, tool_path) = (journal::read_all(&state).unwrap(), Some(bin.clone().into_os_string()));
-            let mut run = Run { state: &state, id: "1".into(), trigger: Trigger::Manual, recent, entries: Vec::new(), budget: 0, tool_path };
+            let mut run = Run { state: &state, id: "1".into(), trigger: Trigger::Manual, recent, entries: Vec::new(), budget: 0, tool_path, started_docker: false };
             run_cleaner(&mut run, c, &program, &[]).unwrap();
             run.entries.remove(0)
         };
@@ -1541,7 +1666,7 @@ mod tests {
         };
         let clean = |c: &Candidate| {
             let (recent, tool_path) = (journal::read_all(&state).unwrap(), Some(bin.clone().into_os_string()));
-            let mut run = Run { state: &state, id: "1".into(), trigger: Trigger::Manual, recent, entries: Vec::new(), budget: 0, tool_path };
+            let mut run = Run { state: &state, id: "1".into(), trigger: Trigger::Manual, recent, entries: Vec::new(), budget: 0, tool_path, started_docker: false };
             run_cleaner(&mut run, c, &program, &[]).unwrap();
             run.entries.remove(0)
         };

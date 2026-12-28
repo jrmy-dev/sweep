@@ -24,6 +24,7 @@ export default {
   'verdict.keep': 'Da tenere',
 
   'size.upperBound': 'Limite massimo: la pulizia rimuove solo ciò che è inutilizzato',
+  'size.unknown': 'Non è stato possibile misurarlo',
   'size.upTo': 'fino a {size}',
 
   'time.justNow': 'adesso',
@@ -258,7 +259,9 @@ export default {
   'reason.wsl': 'Contiene l’intera distribuzione e non si riduce mai da solo; la compattazione richiede la distribuzione arrestata e chiede i diritti di amministratore',
   'reason.docker_images': 'Nessun container usa queste immagini; quelle create in locale andranno ricostruite, e lo spazio torna a Windows solo dopo la compattazione del disco dati',
   'reason.docker_build_cache': 'Cache di build non usata da alcuna build; le prossime build partono più lente, e lo spazio torna a Windows solo dopo la compattazione del disco dati',
-  'reason.docker_disk': 'Il disco virtuale non si riduce mai da solo; la compattazione arresta nel frattempo Docker e i suoi container e chiede i diritti di amministratore',
+  'reason.docker_disk': 'Il disco virtuale non si riduce mai da solo, e la compattazione restituisce solo ciò che è già stato liberato al suo interno; nel frattempo arresta Docker e i suoi container e chiede i diritti di amministratore',
+  'reason.docker_images_unknown': 'Docker non è in esecuzione, quindi le immagini inutilizzate non sono state misurate; approvare avvia Docker Desktop per eliminarle prima della compattazione del disco dati',
+  'reason.docker_build_cache_unknown': 'Docker non è in esecuzione, quindi la cache di build non è stata misurata; approvare avvia Docker Desktop per svuotarla prima della compattazione del disco dati',
   'reason.build_ignored_one': 'Ignorato da git, in un repository senza commit né attività git da {count} giorno; la prossima build o installazione lo ricrea',
   'reason.build_ignored_other': 'Ignorato da git, in un repository senza commit né attività git da {count} giorni; la prossima build o installazione lo ricrea',
   'reason.live_session': 'Una sessione di Claude Code attiva è in esecuzione in {cwd}',
@@ -327,6 +330,7 @@ export default {
   'journal.unsafe_disk_path': 'il percorso del disco contiene caratteri che non si possono passare a diskpart in sicurezza; compattalo a mano',
   'journal.docker_not_stopped': 'Docker Desktop non si è arrestato: {error}',
   'journal.disk_in_use': 'il disco è ancora in uso, forse da un’altra distribuzione WSL: chiudile tutte con `wsl --shutdown`, poi riprova',
+  'journal.docker_not_started': 'Docker Desktop non si è avviato: {error}',
   'journal.not_wsl_disk': 'non è il disco di una distribuzione WSL',
   'journal.wsl_disk_in_use': 'il disco è in uso: arresta la distribuzione (`wsl --terminate <name>`), attendi un minuto, poi riprova',
 };

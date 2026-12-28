@@ -36,7 +36,7 @@ A scan on Windows:
 PS C:\Users\dev> sweep scan
 ≤  43.2 GB  safe    uv cache  —  Prune drops unused entries; files hard-linked into environments free nothing
                     C:\Users\dev\AppData\Local\uv\cache
-≤  36.5 GB  review  Docker data disk  —  Virtual disk never shrinks on its own; compacting it stops Docker and its containers meanwhile, and asks for administrator rights
+≤  36.5 GB  review  Docker data disk  —  Virtual disk never shrinks on its own, and compacting only hands back what was already freed inside it; it stops Docker and its containers meanwhile, and asks for administrator rights
                     C:\Users\dev\AppData\Local\Docker\wsl\disk
    22.7 GB  review  Android emulator images  —  Each virtual device holds several GB
                     C:\Users\dev\.android\avd
@@ -178,7 +178,7 @@ Moving a folder to quarantine frees nothing by itself: the space is released whe
 | Caches with a full-wipe cleaner, through the tool | Bun install cache, NuGet packages, Go build cache | `review`, approvable, through `bun pm cache rm`, `dotnet nuget locals global-packages --clear` and `go clean -cache`, skipped while the tool runs |
 | Caches moved to quarantine | Gradle caches (skipped while a Gradle daemon runs), Cargo registry `cache` and `src` (skipped while Cargo runs; the index stays), Playwright and Puppeteer browsers | `review`, approvable, restorable with `sweep undo` |
 | Other tool caches | JetBrains, Hugging Face and Ollama models, Android emulator and system images | `review`, manual hint only: which versions or models to keep is yours to choose |
-| Docker (Windows only) | Unused images, build cache | `review`, approvable, through `docker image prune --all` and `docker builder prune`, always on Docker Desktop's own engine. Containers and volumes are never touched, and sweep never runs `docker system prune`. Only listed while Docker is running; the space stays inside the data disk until that disk is compacted |
+| Docker (Windows only) | Unused images, build cache | `review`, approvable, through `docker image prune --all` and `docker builder prune`, always on Docker Desktop's own engine. Containers and volumes are never touched, and sweep never runs `docker system prune`. While Docker is stopped they are listed unmeasured, and approving one in a run you start yourself starts Docker Desktop to prune it, then stops it again; the background loop never starts Docker. The space stays inside the data disk until that disk is compacted |
 | Virtual disks (Windows only) | Docker data disk | `review`, approvable from a run you start yourself, never in the background: see [Compacting Docker's data disk](#compacting-dockers-data-disk) |
 | Virtual disks (Windows only) | WSL distribution disks | `review`, approvable from a run you start yourself, never in the background, once you have stopped the distribution: see [Compacting a WSL disk](#compacting-a-wsl-disk) |
 | Agent data | Claude Code session history (stale transcripts and their session folders), Codex session history (stale rollout files), Claude Code `debug`, `paste-cache` and `image-cache` entries older than `temp_min_age_days` | `review`, approvable (moved to quarantine); memory folders are never counted or moved |
@@ -251,12 +251,14 @@ This section is about Windows only: on macOS and Linux sweep does not look at Do
 
 Docker Desktop keeps images, containers and volumes in one virtual disk, `docker_data.vhdx`. The file grows when needed and never shrinks: what `docker image prune` frees stays inside it until the disk is compacted. Compacting a virtual disk is the only thing sweep does that needs administrator rights, so it only happens when you approve `Docker data disk` in a run you started yourself (`sweep clean --apply --approve "Docker data disk"`, or the app). The background loop never does it.
 
+Compacting only hands back space that was already freed inside the disk. Approve `Docker unused images` and `Docker build cache` in the same run: they always run before the compaction. If Docker is stopped when you scan, both are still listed, unmeasured, and the run starts Docker Desktop for them and leaves it stopped afterwards. Volumes are never pruned.
+
 What happens, in order:
 
 1. Docker Desktop is stopped with `docker desktop stop`, and with it every running container.
 2. sweep waits until nothing has the disk open. If another WSL distribution keeps it open, the run fails and says so; sweep never runs `wsl --shutdown` for you.
 3. Windows asks for administrator rights, for `cmd.exe` (Windows Command Processor). It runs two `diskpart` commands, `select vdisk` and `compact vdisk`, on that one file. The commands are fixed in the command line: there is no script file that another program could change.
-4. Docker Desktop is started again, whether the compaction worked, failed or was declined.
+4. Docker Desktop is started again, whether the compaction worked, failed or was declined, unless it was stopped before the run and only started for the prunes.
 5. The containers that were running are started again. Docker itself only brings back those with a restart policy; set `restart_containers = false` to leave the others stopped.
 
 The journal records what the file actually lost. To do it by hand instead: quit Docker Desktop, run `wsl --shutdown`, then in an administrator terminal start `diskpart` and enter `select vdisk file="%LOCALAPPDATA%\Docker\wsl\disk\docker_data.vhdx"` with the path written out in full, then `compact vdisk`.

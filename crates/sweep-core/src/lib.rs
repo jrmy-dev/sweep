@@ -104,9 +104,10 @@ pub fn scan(config: &ScanConfig) -> ScanReport {
     );
     candidates.extend(worktrees);
     candidates.extend(builds);
-    candidates.extend(docker);
     // A path that is not valid UTF-8 cannot be saved in the report, and would make it fail whole.
     candidates.retain(|c| c.bytes > 0 && c.path.to_str().is_some());
+    // Docker's rule drops its own empty rows, and keeps the prunes it could not measure.
+    candidates.extend(docker.into_iter().filter(|c| c.path.to_str().is_some()));
     // Approvals name a candidate by its label, so two candidates must never share one
     // (same folder name in two repositories, for instance): the path settles it.
     let mut seen = std::collections::HashMap::<String, usize>::new();

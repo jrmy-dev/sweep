@@ -24,6 +24,7 @@ export default {
   'verdict.keep': '保留',
 
   'size.upperBound': '上限：清理只会删除未使用的内容',
+  'size.unknown': '无法测量',
   'size.upTo': '最多 {size}',
 
   'time.justNow': '刚刚',
@@ -258,7 +259,9 @@ export default {
   'reason.wsl': '包含整个发行版，且不会自行缩小；压缩前需要停止该发行版，并会请求管理员权限',
   'reason.docker_images': '没有容器使用这些镜像；本地构建的镜像需要重新构建，且只有在压缩数据磁盘后空间才会归还给 Windows',
   'reason.docker_build_cache': '没有构建在使用的构建缓存；之后的构建会变慢，且只有在压缩数据磁盘后空间才会归还给 Windows',
-  'reason.docker_disk': '虚拟磁盘不会自行缩小；压缩期间会停止 Docker 及其容器，并请求管理员权限',
+  'reason.docker_disk': '虚拟磁盘不会自行缩小，压缩只能交还其中已释放的空间；压缩期间会停止 Docker 及其容器，并请求管理员权限',
+  'reason.docker_images_unknown': 'Docker 未运行，因此无法测量未使用的镜像；批准后会先启动 Docker Desktop 清理它们，再压缩数据磁盘',
+  'reason.docker_build_cache_unknown': 'Docker 未运行，因此无法测量构建缓存；批准后会先启动 Docker Desktop 清理它，再压缩数据磁盘',
   'reason.build_ignored_one': '被 git 忽略，所在仓库已有 {count} 天没有提交或 git 活动；下次构建或安装时会重新创建',
   'reason.build_ignored_other': '被 git 忽略，所在仓库已有 {count} 天没有提交或 git 活动；下次构建或安装时会重新创建',
   'reason.live_session': '{cwd} 中有正在运行的 Claude Code 会话',
@@ -327,6 +330,7 @@ export default {
   'journal.unsafe_disk_path': '磁盘路径包含无法安全传给 diskpart 的字符；请手动压缩',
   'journal.docker_not_stopped': 'Docker Desktop 未能停止：{error}',
   'journal.disk_in_use': '磁盘仍在使用中，可能被另一个 WSL 发行版占用：用 `wsl --shutdown` 将其全部关闭，然后重试',
+  'journal.docker_not_started': 'Docker Desktop 未能启动：{error}',
   'journal.not_wsl_disk': '不是 WSL 发行版的磁盘',
   'journal.wsl_disk_in_use': '磁盘正在使用中：请停止该发行版（`wsl --terminate <name>`），等待一分钟，然后重试',
 };

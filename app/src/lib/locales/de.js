@@ -24,6 +24,7 @@ export default {
   'verdict.keep': 'Behalten',
 
   'size.upperBound': 'Obergrenze: Die Bereinigung entfernt nur Ungenutztes',
+  'size.unknown': 'Konnte nicht gemessen werden',
   'size.upTo': 'bis zu {size}',
 
   'time.justNow': 'gerade eben',
@@ -258,7 +259,9 @@ export default {
   'reason.wsl': 'Enthält die gesamte Distribution und schrumpft nie von selbst; zum Komprimieren muss die Distribution beendet sein, und es fragt nach Administratorrechten',
   'reason.docker_images': 'Kein Container nutzt diese Images; lokal gebaute müssen neu gebaut werden, und Windows erhält den Platz erst zurück, wenn der Datenträger komprimiert wurde',
   'reason.docker_build_cache': 'Build-Cache, den kein Build nutzt; die nächsten Builds starten langsamer, und Windows erhält den Platz erst zurück, wenn der Datenträger komprimiert wurde',
-  'reason.docker_disk': 'Die virtuelle Festplatte schrumpft nie von selbst; das Komprimieren stoppt währenddessen Docker und seine Container und fragt nach Administratorrechten',
+  'reason.docker_disk': 'Die virtuelle Festplatte schrumpft nie von selbst, und das Komprimieren gibt nur zurück, was darin bereits frei wurde; es stoppt währenddessen Docker und seine Container und fragt nach Administratorrechten',
+  'reason.docker_images_unknown': 'Docker läuft nicht, daher konnten die ungenutzten Images nicht gemessen werden; eine Freigabe startet Docker Desktop, um sie vor dem Komprimieren der Datenfestplatte zu entfernen',
+  'reason.docker_build_cache_unknown': 'Docker läuft nicht, daher konnte der Build-Cache nicht gemessen werden; eine Freigabe startet Docker Desktop, um ihn vor dem Komprimieren der Datenfestplatte zu leeren',
   'reason.build_ignored_one': 'Von git ignoriert, in einem Repository ohne Commit oder git-Aktivität seit {count} Tag; der nächste Build oder die nächste Installation erstellt es neu',
   'reason.build_ignored_other': 'Von git ignoriert, in einem Repository ohne Commit oder git-Aktivität seit {count} Tagen; der nächste Build oder die nächste Installation erstellt es neu',
   'reason.live_session': 'In {cwd} läuft eine aktive Sitzung von Claude Code',
@@ -327,6 +330,7 @@ export default {
   'journal.unsafe_disk_path': 'der Pfad des Datenträgers enthält Zeichen, die sich nicht sicher an diskpart übergeben lassen; komprimiere ihn von Hand',
   'journal.docker_not_stopped': 'Docker Desktop wurde nicht beendet: {error}',
   'journal.disk_in_use': 'der Datenträger wird noch verwendet, vielleicht von einer anderen WSL-Distribution: Beende alle mit `wsl --shutdown` und versuche es dann erneut',
+  'journal.docker_not_started': 'Docker Desktop ist nicht gestartet: {error}',
   'journal.not_wsl_disk': 'nicht der Datenträger einer WSL-Distribution',
   'journal.wsl_disk_in_use': 'der Datenträger wird verwendet: Beende die Distribution (`wsl --terminate <name>`), warte eine Minute und versuche es dann erneut',
 };

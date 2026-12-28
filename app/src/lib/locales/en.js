@@ -24,6 +24,7 @@ export default {
   'verdict.keep': 'Keep',
 
   'size.upperBound': 'Upper bound: the cleaner removes only what is unused',
+  'size.unknown': 'Could not be measured',
   'size.upTo': 'up to {size}',
 
   'time.justNow': 'just now',
@@ -258,7 +259,9 @@ export default {
   'reason.wsl': 'Holds the whole distribution and never shrinks on its own; compacting it needs the distribution stopped, and asks for administrator rights',
   'reason.docker_images': 'No container uses these images; locally built ones must be rebuilt, and the space returns to Windows only once the data disk is compacted',
   'reason.docker_build_cache': 'Build cache no build is using; the next builds start slower, and the space returns to Windows only once the data disk is compacted',
-  'reason.docker_disk': 'Virtual disk never shrinks on its own; compacting it stops Docker and its containers meanwhile, and asks for administrator rights',
+  'reason.docker_disk': 'Virtual disk never shrinks on its own, and compacting only hands back what was already freed inside it; it stops Docker and its containers meanwhile, and asks for administrator rights',
+  'reason.docker_images_unknown': 'Docker is not running, so its unused images could not be measured; approving starts Docker Desktop to prune them before the data disk is compacted',
+  'reason.docker_build_cache_unknown': 'Docker is not running, so its build cache could not be measured; approving starts Docker Desktop to prune it before the data disk is compacted',
   'reason.build_ignored_one': 'Ignored by git, in a repository with no commit or git activity for {count} day; the next build or install recreates it',
   'reason.build_ignored_other': 'Ignored by git, in a repository with no commit or git activity for {count} days; the next build or install recreates it',
   'reason.live_session': 'A live Claude Code session is running in {cwd}',
@@ -327,6 +330,7 @@ export default {
   'journal.unsafe_disk_path': 'the path of the disk holds characters that cannot be passed to diskpart safely; compact it by hand',
   'journal.docker_not_stopped': 'Docker Desktop did not stop: {error}',
   'journal.disk_in_use': 'the disk is still in use; another WSL distribution may keep it open (`wsl --shutdown` ends them all), then try again',
+  'journal.docker_not_started': 'Docker Desktop did not start: {error}',
   'journal.not_wsl_disk': 'not the disk of a WSL distribution',
   'journal.wsl_disk_in_use': 'the disk is in use: stop the distribution (`wsl --terminate <name>`), wait a minute, then try again',
 };
