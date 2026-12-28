@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.2](https://github.com/jrmy-dev/sweep/compare/v1.2.1...v1.2.2) (2026-12-28)
+
+### Bug Fixes
+
+* keep the tray's free space current between background passes ([#23](https://github.com/jrmy-dev/sweep/issues/23)) ([9a58dcc](https://github.com/jrmy-dev/sweep/commit/9a58dccc65b748ee9a352fd1078a212ea7b37aa5))
+
 ## [1.2.1](https://github.com/jrmy-dev/sweep/compare/v1.2.0...v1.2.1) (2026-12-28)
 
 ### Bug Fixes
