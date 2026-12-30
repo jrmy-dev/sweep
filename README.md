@@ -165,7 +165,7 @@ Gates 1, 2 and 4 to 6 decide whether the folder is listed at all. All six run im
 
 The move is a rename, never a copy. It fails, is journaled as failed and leaves the folder where it was when the repository is not on the same disk as the state directory, and on Windows when a file inside is held open. macOS and Linux let a rename go through even while a program has a file open, so there gates 3, 5 and 6 are what keep a folder in use in place. `sweep undo <run-id>` puts the folder back as it was; if its repository has been deleted in the meantime, the folder stays in quarantine and the failure says so.
 
-Moving a folder to quarantine frees nothing by itself: the space is released when the run is purged, at the end of `quarantine_days` or at once with `sweep purge --run <run-id>`. The size shown is the folder's apparent size. Files that are hard-linked elsewhere, as pnpm does from its store into `node_modules`, release their space only once the last link is gone, for example after `pnpm store prune`.
+Moving a folder to quarantine frees nothing by itself: the space is released when the run is purged, at the end of `quarantine_days` (automatically only while the desktop app or `sweep daemon` runs, see [Purging without the app](#purging-without-the-app)) or at once with `sweep purge --run <run-id>`. The size shown is the folder's apparent size. Files that are hard-linked elsewhere, as pnpm does from its store into `node_modules`, release their space only once the last link is gone, for example after `pnpm store prune`.
 
 </details>
 
@@ -213,6 +213,24 @@ Why some items are Windows only, and other differences between systems, are in [
 | `sweep config` | Prints the path of the settings file and the settings in use. |
 
 `--approve` takes the whole label exactly as the scan prints it, case-insensitively: `--approve "npm cache"`. A build folder is labelled with its name and its project, as in `--approve "node_modules (web-app)"` or `--approve "target (mono/api)"`; when two candidates would share a label, the path is appended to both. A fragment matches nothing. The dry run ends with the list of review candidates that can be approved, each with the flag to copy. `keep` candidates and candidates with only a manual hint are never included, whatever is passed.
+
+### Purging without the app
+
+The desktop app's background loop purges quarantine runs older than `quarantine_days`. If you only use the CLI and do not keep `sweep daemon` running, nothing does that for you, and quarantined items keep their space until you run `sweep purge`. To have it done once a day, schedule it, giving the full path to the binary.
+
+Windows (Task Scheduler):
+
+```powershell
+schtasks /Create /SC DAILY /ST 12:00 /TN "sweep purge" /TR "C:\path\to\sweep.exe purge"
+```
+
+macOS and Linux (`crontab -e`):
+
+```sh
+0 12 * * * /path/to/sweep purge
+```
+
+`sweep purge` takes the same lock as `clean --apply` and only deletes runs past `quarantine_days`, so a missed day just means a later purge. It never purges early under disk pressure: that is part of automatic cleaning and needs the app or `sweep daemon` with `auto_clean` on.
 
 ## Agent integration
 
@@ -366,7 +384,7 @@ Cache locations follow the tools' own overrides where they exist (`UV_CACHE_DIR`
 ## Safety model
 
 - **No direct deletion of your files.** An item is reclaimed in one of three ways: the owning tool's own cleaner (for example `uv cache prune`), `git worktree remove` without `--force`, or a move into the quarantine. Many candidates have no action at all, only a hint telling you how to do it yourself.
-- **Quarantine is reversible, until it is purged.** Quarantined items stay on disk and can be restored with `sweep undo <run-id>` for `quarantine_days`. A run whose purge failed or was interrupted is the exception: part of an item may already be gone, so it stays in quarantine and is no longer restored. The background loop purges runs past that age whether or not `auto_clean` is on. Purging is the only permanent deletion sweep performs on your files. You can purge one run earlier yourself, with `sweep purge --run <run-id>` or Delete now in the app.
+- **Quarantine is reversible, until it is purged.** Quarantined items stay on disk and can be restored with `sweep undo <run-id>` for `quarantine_days`. A run whose purge failed or was interrupted is the exception: part of an item may already be gone, so it stays in quarantine and is no longer restored. The background loop of the desktop app, or of `sweep daemon`, purges runs past that age whether or not `auto_clean` is on. With the CLI alone, nothing purges in the background: run `sweep purge` yourself or schedule it (see [Purging without the app](#purging-without-the-app)). Purging is the only permanent deletion sweep performs on your files. You can purge one run earlier yourself, with `sweep purge --run <run-id>` or Delete now in the app.
 - **Early release needs automatic cleaning.** Only with `auto_clean` on, if free space on the quarantine's volume drops under `force_free_gb`, the background loop purges the oldest runs early, one at a time and only until the threshold is met. Runs younger than one hour are never purged this way.
 - **Not everything can be undone.** A tool cleaner's work is not restorable (the cache refills on demand). A removed worktree is not restorable either: its branch is left in place, and the branch and commit are recorded in the journal so it can be recreated with `git worktree add <path> <branch>`.
 - **Everything is journaled, before and after.** Each action is appended to the journal and synced to disk as an intent before the disk is touched, then again with its result. Skips and failures are recorded with their reason.
