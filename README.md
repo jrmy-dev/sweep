@@ -255,6 +255,18 @@ claude mcp add sweep -- "C:\path\to\sweep.exe" mcp
 claude mcp add sweep -- /path/to/sweep mcp
 ```
 
+To register it with Codex CLI, which writes it to `~/.codex/config.toml`:
+
+```powershell
+codex mcp add sweep -- "C:\path\to\sweep.exe" mcp
+```
+
+```sh
+codex mcp add sweep -- /path/to/sweep mcp
+```
+
+Codex can then check free space and see what is reclaimable, without being able to clean. The scan itself already covers Codex: worktrees under `~/.codex/worktrees` go through the same gates as any other, and stale rollout files in Codex's session history are listed under agent data. The session hooks below are written for Claude Code.
+
 Whatever these tools return ends up in the agent's context, and so with that agent's provider. See [PRIVACY.md](PRIVACY.md).
 
 The server is also listed on [Glama](https://glama.ai/mcp/servers/jrmy-dev/sweep), where you can look through its tools before installing it.
