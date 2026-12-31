@@ -81,6 +81,8 @@ Several good tools already reclaim developer disk space. [kondo](https://github.
 
 Linux on arm64 has no release build yet; [build from source](#build-from-source) there.
 
+On Windows the desktop app is also a winget package: `winget install jrmy-dev.Sweep`. A new version reaches winget once its moderators approve it, usually a day or more after the release.
+
 The installers and binaries are not code-signed yet, so each system warns the first time you start them:
 
 - **Windows.** SmartScreen shows "Windows protected your PC". Click More info, then Run anyway.
@@ -459,7 +461,7 @@ Planned and not implemented yet:
 
 - Code-signed release binaries, and notarized ones on macOS
 - Linux builds for arm64
-- winget and Scoop packages
+- A Scoop package
 
 ## Contributing
 
