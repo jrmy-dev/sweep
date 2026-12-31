@@ -848,6 +848,27 @@ mod tests {
         assert_eq!(verdict(&fx.repo(), &wt, &nobody(), OLD).0, Verdict::Keep);
     }
 
+    #[test]
+    fn detached_head_with_commits_on_no_ref_is_keep() {
+        let fx = Fixture::new("detached");
+        let wt = fx.agent_worktree();
+        run(&wt.path, &["switch", "-q", "--detach"]);
+        // Detached at a commit every branch holds: nothing would be lost.
+        assert_eq!(verdict(&fx.repo(), &wt, &nobody(), OLD).0, Verdict::Safe);
+        fs::write(wt.path.join("feature.txt"), "work").unwrap();
+        fx.commit(&wt.path, "feature");
+        // A clean status must not hide a commit that only HEAD reaches.
+        let (verdict, reason, _) = verdict(&fx.repo(), &wt, &nobody(), OLD);
+        assert_eq!(verdict, Verdict::Keep, "{reason}");
+        assert!(reason.contains("1 commit(s) not on any remote or other branch"), "{reason}");
+
+        // Squashed into main, the commit still sits on no ref, and removal would orphan it.
+        let head = git(&wt.path, &["rev-parse", "HEAD"]).unwrap();
+        run(&fx.repo(), &["checkout", "-q", head.trim(), "--", "feature.txt"]);
+        fx.commit(&fx.repo(), "squash detached work");
+        assert_eq!(super::verdict(&fx.repo(), &wt, &nobody(), OLD).0, Verdict::Keep);
+    }
+
     fn commit_files(fx: &Fixture, wt: &Worktree, files: &[(&str, &str)]) {
         for (name, content) in files {
             fs::write(wt.path.join(name), content).unwrap();
